@@ -136,49 +136,6 @@ pub fn fibonacci(count: usize) -> Vec<f64> {
         .collect()
 }
 
-/// The first `count` prime numbers: `2, 3, 5, 7, ...`
-pub fn primes(count: usize) -> Vec<f64> {
-    let mut found: Vec<u64> = Vec::with_capacity(count);
-    let mut candidate = 2_u64;
-    while found.len() < count {
-        if found
-            .iter()
-            .take_while(|&&p| p * p <= candidate)
-            .all(|&p| candidate % p != 0)
-        {
-            found.push(candidate);
-        }
-        candidate += 1;
-    }
-    found.into_iter().map(|p| p as f64).collect()
-}
-
-/// A built-in number list, chosen by name (e.g. from `--list`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum List {
-    Fibonacci,
-    Primes,
-}
-
-impl List {
-    pub const NAMES: &'static str = "fibonacci, primes";
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "fibonacci" | "fib" => Some(List::Fibonacci),
-            "primes" | "prime" => Some(List::Primes),
-            _ => None,
-        }
-    }
-
-    pub fn generate(self, count: usize) -> Vec<f64> {
-        match self {
-            List::Fibonacci => fibonacci(count),
-            List::Primes => primes(count),
-        }
-    }
-}
-
 /// How world coordinates are squeezed before fitting to the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Scale {
@@ -370,18 +327,6 @@ mod tests {
         // Two negatives give a positive ratio: counter-clockwise.
         let h = headings(&[-3.0, -4.0]).unwrap();
         assert!(h[1] > 0.0);
-    }
-
-    #[test]
-    fn primes_thousand_terms() {
-        let p = primes(1000);
-        assert_eq!(&p[..10], &[2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0, 19.0, 23.0, 29.0]);
-        assert_eq!(p.len(), 1000);
-        assert_eq!(p[999], 7919.0); // the 1000th prime
-        assert_eq!(points(&p).unwrap().len(), 1001);
-        assert_eq!(List::from_name("Primes"), Some(List::Primes));
-        assert_eq!(List::from_name("fibonacci").map(|l| l.generate(3)), Some(vec![1.0, 1.0, 2.0]));
-        assert_eq!(List::from_name("squares"), None);
     }
 
     #[test]

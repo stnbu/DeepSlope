@@ -3,11 +3,9 @@
 //! Usage:
 //!   deepslope                     the default demo: first 1000 Fibonacci numbers
 //!   deepslope 3 4 -2 5            numbers as arguments
-//!   deepslope --list primes       a built-in list: fibonacci or primes
 //!   deepslope --oeis A000045      a sequence fetched from oeis.org (its b-file)
-//!   --count 50                    how many terms of --list / --oeis (default 1000)
-//!   deepslope fib 50              the first 50 Fibonacci numbers (also: primes 50,
-//!                                 oeis A000040 50)
+//!   --count 50                    how many terms of --oeis (default 1000)
+//!   deepslope fib 50              the first 50 Fibonacci numbers (built in, offline)
 //!   deepslope -f numbers.txt      numbers from a file (whitespace/comma separated)
 //!   echo "3 4 -2 5" | deepslope - numbers from stdin
 //!   deepslope --svg out.svg 3 4   write an SVG instead of opening a window
@@ -23,6 +21,26 @@ use deepslope::{oeis, Point, Scale};
 use eframe::egui;
 use std::collections::HashMap;
 use std::io::Read;
+
+const USAGE: &str = "\
+Draw a 'relative slope' path from a list of nonzero numbers.
+
+Usage:
+  deepslope [OPTIONS] [NUMBERS...]
+
+Input (pick one; with none, the first 1000 Fibonacci numbers are drawn):
+  NUMBERS...           numbers as arguments, e.g. 3 4 -2 5
+  fib N                the first N Fibonacci numbers (built in, works offline)
+  --oeis ID            a sequence from oeis.org, e.g. A000045, A45 or 45
+  -f FILE              numbers from a file (separated by spaces, commas or newlines)
+  -                    numbers from standard input
+
+Options:
+  --count N            how many terms of --oeis to draw (default 1000)
+  --scale log|linear   how to fit the picture to the window (default log)
+  --svg FILE           write an SVG picture instead of opening a window
+  -h, --help           show this help
+";
 
 const DEFAULT_INPUT: &str = "fib 1000";
 const DEFAULT_COUNT: usize = 1000;
@@ -42,10 +60,13 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("{USAGE}");
+        return Ok(());
+    }
 
     let svg_out = take_option(&mut args, "--svg")?;
     let file = take_option(&mut args, "-f")?;
-    let list = take_option(&mut args, "--list")?;
     let oeis_id = take_option(&mut args, "--oeis")?;
     let count = take_option(&mut args, "--count")?;
     let scale = match take_option(&mut args, "--scale")?.as_deref() {
@@ -54,27 +75,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(other) => return Err(format!("unknown scale {other:?}: use linear or log").into()),
     };
 
+    if let Some(bad) = args.iter().find(|a| a.starts_with("--")) {
+        return Err(format!("unknown option {bad} (try --help)").into());
+    }
+
     let count = match count {
         None => DEFAULT_COUNT,
-        Some(_) if list.is_none() && oeis_id.is_none() => {
-            return Err("--count only works with --list or --oeis".into())
+        Some(_) if oeis_id.is_none() => {
+            return Err("--count only works with --oeis".into())
         }
         Some(c) => c.parse().map_err(|_| format!("--count needs a whole number, got {c:?}"))?,
     };
-    if list.is_some() && oeis_id.is_some() {
-        return Err("use either --list or --oeis, not both".into());
-    }
-
     let mut cache = OeisCache::new();
-    let text = if let Some(name) = list {
-        let list = deepslope::List::from_name(&name)
-            .ok_or_else(|| format!("unknown list {name:?}: use {}", deepslope::List::NAMES))?;
-        let word = match list {
-            deepslope::List::Fibonacci => "fib",
-            deepslope::List::Primes => "primes",
-        };
-        format!("{word} {count}")
-    } else if let Some(id) = oeis_id {
+    let text = if let Some(id) = oeis_id {
         let id = oeis::normalize_id(&id).map_err(|e| e.to_string())?;
         cache.insert(id.clone(), fetch_oeis(&id)?);
         format!("oeis {id} {count}")
@@ -175,7 +188,7 @@ fn parse_oeis_input(text: &str) -> Option<Result<(String, usize), String>> {
     })())
 }
 
-/// Input text → polyline. `fib N`, `primes N` or `oeis ID [N]` means the first
+/// Input text → polyline. `fib N` or `oeis ID [N]` means the first
 /// N terms of that sequence (OEIS ones must already be in `cache`); anything
 /// else is a list of numbers.
 fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
@@ -202,12 +215,12 @@ fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
             None => id.clone(),
         });
         seq.numbers.iter().copied().take(count).collect()
-    } else if let Some(list) = deepslope::List::from_name(first) {
+    } else if first == "fib" {
         let n: usize = match (words.next(), words.next()) {
             (Some(n), None) => n.parse().map_err(|_| format!("{first} needs a count, got {n:?}"))?,
             _ => return Err(format!("write it as: {first} 1000")),
         };
-        list.generate(n)
+        deepslope::fibonacci(n)
     } else {
         deepslope::parse_numbers(text).map_err(|e| e.to_string())?
     };
@@ -264,7 +277,7 @@ impl eframe::App for Viewer {
                 ui.label("Numbers:");
                 let edit = egui::TextEdit::singleline(&mut self.text)
                     .desired_width(ui.available_width() - 260.0)
-                    .hint_text("e.g. 3 4 -2 5, fib 1000, primes 1000 or oeis A000045");
+                    .hint_text("e.g. 3 4 -2 5, fib 1000 or oeis A000045");
                 let response = ui.add(edit);
                 if response.changed() {
                     self.result = compute(&self.text, &self.cache);
