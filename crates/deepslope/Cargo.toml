@@ -1,0 +1,7 @@
+[package]
+name = "deepslope"
+description = "Turn a list of numbers into a 'relative slope' polyline."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

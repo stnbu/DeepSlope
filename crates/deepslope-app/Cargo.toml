@@ -1,0 +1,13 @@
+[package]
+name = "deepslope-app"
+description = "Native (and later web) viewer for DeepSlope."
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "deepslope"
+path = "src/main.rs"
+
+[dependencies]
+deepslope = { path = "../deepslope" }
+eframe = "0.38"
