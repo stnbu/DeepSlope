@@ -4,27 +4,49 @@
 //!   deepslope                     the default demo: first 1000 Fibonacci numbers
 //!   deepslope 3 4 -2 5            numbers as arguments
 //!   deepslope --list primes       a built-in list: fibonacci or primes
-//!   --count 50                    how many terms of --list (default 1000)
-//!   deepslope fib 50              the first 50 Fibonacci numbers (also: primes 50)
+//!   deepslope --oeis A000045      a sequence fetched from oeis.org (its b-file)
+//!   --count 50                    how many terms of --list / --oeis (default 1000)
+//!   deepslope fib 50              the first 50 Fibonacci numbers (also: primes 50,
+//!                                 oeis A000040 50)
 //!   deepslope -f numbers.txt      numbers from a file (whitespace/comma separated)
 //!   echo "3 4 -2 5" | deepslope - numbers from stdin
 //!   deepslope --svg out.svg 3 4   write an SVG instead of opening a window
 //!   --scale linear|log            how to fit the picture (default: log)
 //!
 //! In the window you can edit the input and switch the scale; it redraws.
+//! Typing `oeis <id>` fetches the sequence when you press Enter.
+//!
+//! OEIS sequences: zero terms are skipped, and the sequence stops before the
+//! first term too large for f64 (see `deepslope::oeis::parse_bfile`).
 
-use deepslope::{Point, Scale};
+use deepslope::{oeis, Point, Scale};
 use eframe::egui;
+use std::collections::HashMap;
 use std::io::Read;
 
 const DEFAULT_INPUT: &str = "fib 1000";
+const DEFAULT_COUNT: usize = 1000;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Fetched OEIS sequences, by normalised id.
+type OeisCache = HashMap<String, oeis::Sequence>;
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
 
     let svg_out = take_option(&mut args, "--svg")?;
     let file = take_option(&mut args, "-f")?;
     let list = take_option(&mut args, "--list")?;
+    let oeis_id = take_option(&mut args, "--oeis")?;
     let count = take_option(&mut args, "--count")?;
     let scale = match take_option(&mut args, "--scale")?.as_deref() {
         None | Some("log") => Scale::LogRadial,
@@ -32,19 +54,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(other) => return Err(format!("unknown scale {other:?}: use linear or log").into()),
     };
 
-    if count.is_some() && list.is_none() {
-        return Err("--count only works with --list".into());
+    let count = match count {
+        None => DEFAULT_COUNT,
+        Some(_) if list.is_none() && oeis_id.is_none() => {
+            return Err("--count only works with --list or --oeis".into())
+        }
+        Some(c) => c.parse().map_err(|_| format!("--count needs a whole number, got {c:?}"))?,
+    };
+    if list.is_some() && oeis_id.is_some() {
+        return Err("use either --list or --oeis, not both".into());
     }
+
+    let mut cache = OeisCache::new();
     let text = if let Some(name) = list {
         let list = deepslope::List::from_name(&name)
             .ok_or_else(|| format!("unknown list {name:?}: use {}", deepslope::List::NAMES))?;
-        let count = count.as_deref().unwrap_or("1000");
-        count.parse::<usize>().map_err(|_| format!("--count needs a whole number, got {count:?}"))?;
         let word = match list {
             deepslope::List::Fibonacci => "fib",
             deepslope::List::Primes => "primes",
         };
         format!("{word} {count}")
+    } else if let Some(id) = oeis_id {
+        let id = oeis::normalize_id(&id).map_err(|e| e.to_string())?;
+        cache.insert(id.clone(), fetch_oeis(&id)?);
+        format!("oeis {id} {count}")
     } else if let Some(path) = file {
         std::fs::read_to_string(path)?
     } else if args.len() == 1 && args[0] == "-" {
@@ -58,8 +91,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     if let Some(path) = svg_out {
-        let pts = compute(&text)?;
-        std::fs::write(&path, deepslope::to_svg(&scale.apply(&pts), 800.0, 600.0))?;
+        let drawing = compute(&text, &cache)?;
+        if !drawing.note.is_empty() {
+            eprintln!("{}", drawing.note);
+        }
+        std::fs::write(&path, deepslope::to_svg(&scale.apply(&drawing.points), 800.0, 600.0))?;
         eprintln!("wrote {path}");
         return Ok(());
     }
@@ -73,17 +109,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "DeepSlope",
         options,
-        Box::new(move |_cc| Ok(Box::new(Viewer::new(text.trim().to_string(), scale)))),
+        Box::new(move |_cc| Ok(Box::new(Viewer::new(text.trim().to_string(), scale, cache)))),
     )?;
     Ok(())
 }
 
-/// Input text → polyline. `fib N` or `primes N` means the first N terms of
-/// that built-in list; anything else is a list of numbers.
-fn compute(text: &str) -> Result<Vec<Point>, String> {
+/// Download and parse an OEIS b-file. Blocking; the web version will need its
+/// own (async) fetch but can reuse `oeis::bfile_url` and `oeis::parse_bfile`.
+fn fetch_oeis(id: &str) -> Result<oeis::Sequence, String> {
+    let url = oeis::bfile_url(id);
+    let text = ureq::get(&url)
+        .header("User-Agent", "deepslope")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(404) => format!("{id} was not found on OEIS"),
+            e => format!("could not fetch {id} from OEIS: {e}"),
+        })?
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|e| format!("could not read {id} from OEIS: {e}"))?;
+    oeis::parse_bfile(&text).map_err(|e| format!("{id}: {e}"))
+}
+
+struct Drawing {
+    points: Vec<Point>,
+    /// Extra information for the user, e.g. skipped zeros.
+    note: String,
+}
+
+/// What an `oeis <id> [count]` input refers to.
+fn parse_oeis_input(text: &str) -> Option<Result<(String, usize), String>> {
+    let mut words = text.split_whitespace();
+    if !words.next()?.eq_ignore_ascii_case("oeis") {
+        return None;
+    }
+    Some((|| {
+        let id = words.next().ok_or("write it as: oeis A000045 1000")?;
+        let id = oeis::normalize_id(id).map_err(|e| e.to_string())?;
+        let count = match words.next() {
+            None => DEFAULT_COUNT,
+            Some(c) => c.parse().map_err(|_| format!("oeis needs a count, got {c:?}"))?,
+        };
+        if words.next().is_some() {
+            return Err("write it as: oeis A000045 1000".into());
+        }
+        Ok((id, count))
+    })())
+}
+
+/// Input text → polyline. `fib N`, `primes N` or `oeis ID [N]` means the first
+/// N terms of that sequence (OEIS ones must already be in `cache`); anything
+/// else is a list of numbers.
+fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
     let mut words = text.split_whitespace();
     let first = words.next().unwrap_or("");
-    let numbers = if let Some(list) = deepslope::List::from_name(first) {
+    let mut note = String::new();
+    let numbers = if let Some(parsed) = parse_oeis_input(text) {
+        let (id, count) = parsed?;
+        let seq = cache.get(&id).ok_or_else(|| format!("press Enter to fetch {id} from OEIS"))?;
+        let mut parts = vec![format!("OEIS {id}")];
+        if seq.zeros_skipped > 0 {
+            parts.push(format!("{} zero terms skipped", seq.zeros_skipped));
+        }
+        if seq.numbers.len() < count {
+            parts.push(format!("only {} usable terms available", seq.numbers.len()));
+            if seq.stopped_at_huge_term {
+                parts.push("later terms are too large to draw".into());
+            }
+        }
+        note = parts.join("; ");
+        seq.numbers.iter().copied().take(count).collect()
+    } else if let Some(list) = deepslope::List::from_name(first) {
         let n: usize = match (words.next(), words.next()) {
             (Some(n), None) => n.parse().map_err(|_| format!("{first} needs a count, got {n:?}"))?,
             _ => return Err(format!("write it as: {first} 1000")),
@@ -92,7 +190,8 @@ fn compute(text: &str) -> Result<Vec<Point>, String> {
     } else {
         deepslope::parse_numbers(text).map_err(|e| e.to_string())?
     };
-    deepslope::points(&numbers).map_err(|e| e.to_string())
+    let points = deepslope::points(&numbers).map_err(|e| e.to_string())?;
+    Ok(Drawing { points, note })
 }
 
 /// Remove `flag value` from `args` and return the value, if present.
@@ -111,13 +210,29 @@ fn take_option(args: &mut Vec<String>, flag: &str) -> Result<Option<String>, Str
 struct Viewer {
     text: String,
     scale: Scale,
-    result: Result<Vec<Point>, String>,
+    cache: OeisCache,
+    result: Result<Drawing, String>,
 }
 
 impl Viewer {
-    fn new(text: String, scale: Scale) -> Self {
-        let result = compute(&text);
-        Viewer { text, scale, result }
+    fn new(text: String, scale: Scale, cache: OeisCache) -> Self {
+        let result = compute(&text, &cache);
+        Viewer { text, scale, cache, result }
+    }
+
+    /// On Enter: fetch an OEIS sequence we don't have yet.
+    fn fetch_if_needed(&mut self) {
+        let Some(Ok((id, _))) = parse_oeis_input(&self.text) else { return };
+        if self.cache.contains_key(&id) {
+            return;
+        }
+        match fetch_oeis(&id) {
+            Ok(seq) => {
+                self.cache.insert(id, seq);
+                self.result = compute(&self.text, &self.cache);
+            }
+            Err(e) => self.result = Err(e),
+        }
     }
 }
 
@@ -128,16 +243,23 @@ impl eframe::App for Viewer {
                 ui.label("Numbers:");
                 let edit = egui::TextEdit::singleline(&mut self.text)
                     .desired_width(ui.available_width() - 260.0)
-                    .hint_text("e.g. 3 4 -2 5, fib 1000 or primes 1000");
-                if ui.add(edit).changed() {
-                    self.result = compute(&self.text);
+                    .hint_text("e.g. 3 4 -2 5, fib 1000, primes 1000 or oeis A000045");
+                let response = ui.add(edit);
+                if response.changed() {
+                    self.result = compute(&self.text, &self.cache);
+                }
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.fetch_if_needed();
                 }
                 ui.label("Scale:");
                 ui.selectable_value(&mut self.scale, Scale::LogRadial, "Log");
                 ui.selectable_value(&mut self.scale, Scale::Linear, "Linear");
             });
             match &self.result {
-                Ok(p) => ui.label(format!("{} segments", p.len().saturating_sub(1))),
+                Ok(d) if d.note.is_empty() => {
+                    ui.label(format!("{} segments", d.points.len().saturating_sub(1)))
+                }
+                Ok(d) => ui.label(format!("{} segments ({})", d.points.len().saturating_sub(1), d.note)),
                 Err(e) => ui.colored_label(egui::Color32::RED, e),
             };
         });
@@ -146,11 +268,11 @@ impl eframe::App for Viewer {
             .frame(egui::Frame::NONE.fill(egui::Color32::WHITE))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
-                let Ok(pts) = &self.result else { return };
-                if pts.is_empty() {
+                let Ok(drawing) = &self.result else { return };
+                if drawing.points.is_empty() {
                     return;
                 }
-                let pts = self.scale.apply(pts);
+                let pts = self.scale.apply(&drawing.points);
                 let fit = deepslope::Fit::new(&pts, rect.width() as f64, rect.height() as f64, 24.0);
                 let to_screen = |p: Point| {
                     let (x, y) = fit.apply(p);

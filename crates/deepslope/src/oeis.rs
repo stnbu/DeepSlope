@@ -1,0 +1,137 @@
+//! OEIS (<https://oeis.org>) helpers that don't do any networking, so the
+//! native app and a later web version can share them. Each front end only has
+//! to fetch `bfile_url(id)` as text and hand it to `parse_bfile`.
+//!
+//! Note for the web version: the b-file URL redirects to S3 without CORS
+//! headers, so a browser can't read it directly. `json_url` does send
+//! `Access-Control-Allow-Origin: *`, but only carries the first ~40 terms.
+
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OeisError {
+    BadId(String),
+    BadLine { line: usize, text: String },
+    NoTerms,
+}
+
+impl fmt::Display for OeisError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OeisError::BadId(s) => {
+                write!(f, "{s:?} is not an OEIS id (expected something like A000045)")
+            }
+            OeisError::BadLine { line, text } => {
+                write!(f, "b-file line {line} is not \"index value\": {text:?}")
+            }
+            OeisError::NoTerms => write!(f, "the sequence has no usable (nonzero) terms"),
+        }
+    }
+}
+
+impl std::error::Error for OeisError {}
+
+/// Normalise `A45`, `a000045` or `45` to `A000045`.
+pub fn normalize_id(id: &str) -> Result<String, OeisError> {
+    let digits = id.trim().trim_start_matches(['A', 'a']);
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(OeisError::BadId(id.to_string()));
+    }
+    Ok(format!("A{:0>6}", digits))
+}
+
+/// The b-file (up to thousands of terms) for a normalised id.
+pub fn bfile_url(id: &str) -> String {
+    format!("https://oeis.org/{id}/b{}.txt", &id[1..])
+}
+
+/// The JSON record (name, first ~40 terms, ...) for a normalised id.
+pub fn json_url(id: &str) -> String {
+    format!("https://oeis.org/search?q=id:{id}&fmt=json")
+}
+
+/// A sequence made ready for drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sequence {
+    /// The usable terms, in order.
+    pub numbers: Vec<f64>,
+    /// How many zero terms were left out (zeros are not allowed).
+    pub zeros_skipped: usize,
+    /// Set when the b-file had more terms that were too large for `f64`
+    /// (beyond about 1.8e308); the sequence stops just before the first one.
+    pub stopped_at_huge_term: bool,
+}
+
+/// Parse a b-file: lines of `index value`, with `#` comments and blank lines.
+///
+/// CHOICES: zero terms are skipped (counted in `zeros_skipped`), and the
+/// sequence is cut short at the first term too large for `f64`.
+pub fn parse_bfile(text: &str) -> Result<Sequence, OeisError> {
+    let mut seq = Sequence { numbers: Vec::new(), zeros_skipped: 0, stopped_at_huge_term: false };
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = || OeisError::BadLine { line: i + 1, text: raw.to_string() };
+        let mut parts = line.split_whitespace();
+        let (Some(_index), Some(value), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(bad());
+        };
+        let digits = value.strip_prefix('-').unwrap_or(value);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        let n: f64 = value.parse().map_err(|_| bad())?;
+        if !n.is_finite() {
+            seq.stopped_at_huge_term = true;
+            break;
+        }
+        if n == 0.0 {
+            seq.zeros_skipped += 1;
+        } else {
+            seq.numbers.push(n);
+        }
+    }
+    if seq.numbers.is_empty() {
+        return Err(OeisError::NoTerms);
+    }
+    Ok(seq)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids() {
+        assert_eq!(normalize_id("A000045").unwrap(), "A000045");
+        assert_eq!(normalize_id("a45").unwrap(), "A000045");
+        assert_eq!(normalize_id("40").unwrap(), "A000040");
+        assert!(normalize_id("B12").is_err());
+        assert!(normalize_id("A1234567").is_err());
+        assert_eq!(bfile_url("A000045"), "https://oeis.org/A000045/b000045.txt");
+    }
+
+    #[test]
+    fn bfile_skips_comments_and_zeros() {
+        let s = parse_bfile("# Fibonacci\n0 0\n1 1\n\n2 1\n3 2\n4 -3\n").unwrap();
+        assert_eq!(s.numbers, vec![1.0, 1.0, 2.0, -3.0]);
+        assert_eq!(s.zeros_skipped, 1);
+        assert!(!s.stopped_at_huge_term);
+    }
+
+    #[test]
+    fn bfile_stops_at_huge_terms() {
+        let huge = "9".repeat(400);
+        let s = parse_bfile(&format!("1 5\n2 {huge}\n3 7\n")).unwrap();
+        assert_eq!(s.numbers, vec![5.0]);
+        assert!(s.stopped_at_huge_term);
+    }
+
+    #[test]
+    fn bfile_rejects_junk() {
+        assert!(matches!(parse_bfile("1 2\n<html>\n"), Err(OeisError::BadLine { line: 2, .. })));
+        assert_eq!(parse_bfile("0 0\n"), Err(OeisError::NoTerms));
+    }
+}

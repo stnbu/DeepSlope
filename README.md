@@ -20,6 +20,7 @@ Draws a "relative slope" polyline from a list of nonzero numbers.
     cargo run --release -- fib 30                # first 30 Fibonacci numbers
     cargo run --release -- --list primes         # built-in list: fibonacci or primes
     cargo run --release -- --list primes --count 50   # first 50 primes (default 1000)
+    cargo run --release -- --oeis A000108        # a sequence from oeis.org (b-file)
     cargo run --release -- --scale linear        # true proportions instead of log
     cargo run --release -- 3 4 -2 5 1 -1 2      # your own numbers
     cargo run --release -- -f numbers.txt        # numbers from a file
@@ -29,6 +30,12 @@ Draws a "relative slope" polyline from a list of nonzero numbers.
 Scales: `log` (default) keeps each corner's angle around the origin but uses
 `ln(1 + distance)`, so fast-growing sequences stay visible end to end; `linear`
 shows true proportions, where the early part of a growing sequence shrinks to a dot.
+
+OEIS sequences come from their b-file (thousands of terms). Zero terms are
+skipped, and the sequence stops before the first term too large for `f64`; the
+window shows when either happens. In the window, type `oeis A000040` and press
+Enter to fetch another sequence. Parsing lives in `crates/deepslope/src/oeis.rs`
+so the web version can share it (its b-file redirect has no CORS headers, though).
 
 Numbers may be separated by spaces, newlines or commas. In the window you can
 edit the list and the picture redraws.

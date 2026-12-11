@@ -14,6 +14,8 @@
 //! This crate has no dependencies, so it compiles unchanged for native and
 //! `wasm32-unknown-unknown`.
 
+pub mod oeis;
+
 use std::fmt;
 use std::str::FromStr;
 
