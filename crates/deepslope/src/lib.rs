@@ -7,7 +7,9 @@
 //!   "run" and the current one is the "rise", so every turn is strictly within
 //!   ±90°. A negative ratio turns clockwise.
 //! - Zero is not allowed (it would make a zero run or a zero-length segment).
-//! - A segment's drawn length is `|ni|`: the sign only affects the turn.
+//! - A negative number has a negative length: its segment is drawn backwards
+//!   (rotated 180°) from the heading. The heading the next turn builds on is
+//!   not flipped. See `segment_length` and `turn` to change either rule.
 //!
 //! This crate has no dependencies, so it compiles unchanged for native and
 //! `wasm32-unknown-unknown`.
@@ -70,11 +72,33 @@ pub fn headings(numbers: &[f64]) -> Result<Vec<f64>, Error> {
     let mut heading = 0.0_f64;
     out.push(heading);
     for pair in numbers.windows(2) {
-        let (run, rise) = (pair[0], pair[1]);
-        heading += (rise / run).atan();
+        heading += turn(pair[0], pair[1]);
         out.push(heading);
     }
     Ok(out)
+}
+
+/// How far segment `i` turns from segment `i - 1`, in radians.
+///
+/// BEHAVIOUR KNOB (negative slope): the plain slope `atan(rise / run)`, so the
+/// sign of the ratio picks the direction and turns stay within ±90°.
+/// For "negative run points backward" (turns up to ±180°) use
+/// `rise.atan2(run)` instead.
+pub fn turn(run: f64, rise: f64) -> f64 {
+    (rise / run).atan()
+}
+
+/// The signed length a number is drawn with along its heading.
+///
+/// BEHAVIOUR KNOB (negative length): a negative number gives a negative
+/// length, so its segment is drawn backwards (turned around 180°).
+/// To draw every segment forwards instead, return `n.abs()`.
+///
+/// Note: only the drawn segment is reversed. The heading in `headings` keeps
+/// its unflipped value, so the next turn is measured from it. To make the
+/// flip carry forward, add `PI` to `heading` in `headings` when `n < 0`.
+pub fn segment_length(n: f64) -> f64 {
+    n
 }
 
 /// The polyline's vertices: the origin, then the end of each segment.
@@ -85,7 +109,7 @@ pub fn points(numbers: &[f64]) -> Result<Vec<Point>, Error> {
     let mut out = Vec::with_capacity(numbers.len() + 1);
     out.push(p);
     for (&n, &h) in numbers.iter().zip(&headings) {
-        let len = n.abs();
+        let len = segment_length(n);
         p = Point {
             x: p.x + len * h.cos(),
             y: p.y + len * h.sin(),
@@ -93,6 +117,53 @@ pub fn points(numbers: &[f64]) -> Result<Vec<Point>, Error> {
         out.push(p);
     }
     Ok(out)
+}
+
+/// The first `count` Fibonacci numbers, starting `1, 1, 2, 3, ...`
+/// (the leading 0 is left out because zeros are not allowed).
+/// `f64` holds them exactly up to about term 78 and approximately up to term
+/// 1476, after which they overflow to infinity.
+pub fn fibonacci(count: usize) -> Vec<f64> {
+    let (mut a, mut b) = (1.0_f64, 1.0_f64);
+    (0..count)
+        .map(|_| {
+            let out = a;
+            (a, b) = (b, a + b);
+            out
+        })
+        .collect()
+}
+
+/// How world coordinates are squeezed before fitting to the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scale {
+    /// True proportions. Sequences that grow fast shrink the early part to a dot.
+    #[default]
+    Linear,
+    /// Keep each point's angle around the origin but replace its distance `r`
+    /// with `ln(1 + r)`. Small and huge parts are both visible. Only the
+    /// corners are moved, so segments stay straight, but their lengths and
+    /// the angles between them are no longer true.
+    LogRadial,
+}
+
+impl Scale {
+    pub fn apply(self, points: &[Point]) -> Vec<Point> {
+        match self {
+            Scale::Linear => points.to_vec(),
+            Scale::LogRadial => points
+                .iter()
+                .map(|p| {
+                    let r = p.x.hypot(p.y);
+                    if r == 0.0 {
+                        return *p;
+                    }
+                    let k = r.ln_1p() / r;
+                    Point { x: p.x * k, y: p.y * k }
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Axis-aligned bounding box `(min, max)` of some points.
@@ -217,13 +288,38 @@ mod tests {
     }
 
     #[test]
-    fn negative_ratio_turns_clockwise_and_length_is_absolute() {
-        // 3 then -4: turn atan(-4/3) ≈ -53°, length 4.
+    fn negative_ratio_turns_clockwise_and_negative_length_goes_backwards() {
+        // 3 then -4: turn atan(-4/3) ≈ -53°, then drawn backwards with length 4.
         let p = points(&[3.0, -4.0]).unwrap();
-        close(p[2], 3.0 + 4.0 * 0.6, -4.0 * 0.8);
+        close(p[2], 3.0 - 4.0 * 0.6, 4.0 * 0.8);
+        // A negative first number runs along -x.
+        close(points(&[-5.0]).unwrap()[1], -5.0, 0.0);
         // Two negatives give a positive ratio: counter-clockwise.
         let h = headings(&[-3.0, -4.0]).unwrap();
         assert!(h[1] > 0.0);
+    }
+
+    #[test]
+    fn fibonacci_thousand_terms() {
+        let f = fibonacci(1000);
+        assert_eq!(&f[..8], &[1.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0]);
+        assert!(f.iter().all(|n| n.is_finite()));
+        let p = points(&f).unwrap();
+        assert_eq!(p.len(), 1001);
+        assert!(p.iter().all(|q| q.x.is_finite() && q.y.is_finite()));
+        // Ratios approach the golden ratio, so each turn approaches atan(phi).
+        let h = headings(&f).unwrap();
+        let phi = (1.0 + 5.0_f64.sqrt()) / 2.0;
+        assert!((h[999] - h[998] - phi.atan()).abs() < 1e-12);
+        // Both scales fit the whole thing in the box.
+        for scale in [Scale::Linear, Scale::LogRadial] {
+            let s = scale.apply(&p);
+            let fit = Fit::new(&s, 800.0, 600.0, 20.0);
+            for &q in &s {
+                let (x, y) = fit.apply(q);
+                assert!((19.99..=780.01).contains(&x) && (19.99..=580.01).contains(&y));
+            }
+        }
     }
 
     #[test]

@@ -16,10 +16,17 @@ Draws a "relative slope" polyline from a list of nonzero numbers.
 
 ## Run
 
-    cargo run --release -- 3 4 -2 5 1 -1 2      # open a window
+    cargo run --release                          # demo: first 1000 Fibonacci numbers
+    cargo run --release -- fib 30                # first 30 Fibonacci numbers
+    cargo run --release -- --scale linear        # true proportions instead of log
+    cargo run --release -- 3 4 -2 5 1 -1 2      # your own numbers
     cargo run --release -- -f numbers.txt        # numbers from a file
     echo "1 1 1 1 1 1 1 1" | cargo run -- -      # from stdin (an octagon)
     cargo run -- --svg out.svg 3 4 -2 5          # write an SVG, no window
+
+Scales: `log` (default) keeps each corner's angle around the origin but uses
+`ln(1 + distance)`, so fast-growing sequences stay visible end to end; `linear`
+shows true proportions, where the early part of a growing sequence shrinks to a dot.
 
 Numbers may be separated by spaces, newlines or commas. In the window you can
 edit the list and the picture redraws.
