@@ -224,25 +224,53 @@ pub fn bounds(points: &[Point]) -> Option<(Point, Point)> {
 
 /// Render the polyline as a standalone SVG, scaled to fit `width` x `height`.
 pub fn to_svg(points: &[Point], width: f64, height: f64) -> String {
-    let fit = Fit::new(points, width, height, 20.0);
+    to_svg_with_caption(points, width, height, None)
+}
+
+/// Like `to_svg`, with an optional caption along the top (e.g. the sequence's
+/// description). The drawing is moved down to make room for it.
+pub fn to_svg_with_caption(points: &[Point], width: f64, height: f64, caption: Option<&str>) -> String {
+    let top = if caption.is_some() { 28.0 } else { 0.0 };
+    let fit = Fit::new(points, width, height - top, 20.0);
+    let caption = caption
+        .map(|c| {
+            // SVG text doesn't wrap: shorten to roughly what fits (~7px a character).
+            let max = ((width - 24.0) / 7.0).max(10.0) as usize;
+            let c = if c.chars().count() > max {
+                format!("{}…", c.chars().take(max - 1).collect::<String>())
+            } else {
+                c.to_string()
+            };
+            format!(
+                "<text x=\"12\" y=\"20\" font-family=\"sans-serif\" font-size=\"14\" \
+fill=\"#333\">{}</text>\n",
+                xml_escape(&c)
+            )
+        })
+        .unwrap_or_default();
     let path: Vec<String> = points
         .iter()
         .map(|&p| {
             let (x, y) = fit.apply(p);
-            format!("{x:.2},{y:.2}")
+            format!("{x:.2},{:.2}", y + top)
         })
         .collect();
     let (ox, oy) = fit.apply(Point { x: 0.0, y: 0.0 });
+    let oy = oy + top;
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
 viewBox=\"0 0 {width} {height}\">\n\
 <rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n\
-<polyline points=\"{}\" fill=\"none\" stroke=\"#1f6feb\" stroke-width=\"2\" \
+{caption}<polyline points=\"{}\" fill=\"none\" stroke=\"#1f6feb\" stroke-width=\"2\" \
 stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n\
 <circle cx=\"{ox:.2}\" cy=\"{oy:.2}\" r=\"4\" fill=\"#d1242f\"/>\n\
 </svg>\n",
         path.join(" ")
     )
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// Maps world coordinates into a `width` x `height` screen box (y down),

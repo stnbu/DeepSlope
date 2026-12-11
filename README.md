@@ -33,7 +33,8 @@ shows true proportions, where the early part of a growing sequence shrinks to a 
 
 OEIS sequences come from their b-file (thousands of terms). Zero terms are
 skipped, and the sequence stops before the first term too large for `f64`; the
-window shows when either happens. In the window, type `oeis A000040` and press
+window shows when either happens. The sequence's short description
+(its OEIS "name") is shown above the picture in the window and the SVG. In the window, type `oeis A000040` and press
 Enter to fetch another sequence. Parsing lives in `crates/deepslope/src/oeis.rs`
 so the web version can share it (its b-file redirect has no CORS headers, though).
 

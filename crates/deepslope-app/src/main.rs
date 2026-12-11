@@ -95,7 +95,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !drawing.note.is_empty() {
             eprintln!("{}", drawing.note);
         }
-        std::fs::write(&path, deepslope::to_svg(&scale.apply(&drawing.points), 800.0, 600.0))?;
+        let svg = deepslope::to_svg_with_caption(
+            &scale.apply(&drawing.points),
+            800.0,
+            600.0,
+            drawing.caption.as_deref(),
+        );
+        std::fs::write(&path, svg)?;
         eprintln!("wrote {path}");
         return Ok(());
     }
@@ -130,13 +136,23 @@ fn fetch_oeis(id: &str) -> Result<oeis::Sequence, String> {
         .limit(64 * 1024 * 1024)
         .read_to_string()
         .map_err(|e| format!("could not read {id} from OEIS: {e}"))?;
-    oeis::parse_bfile(&text).map_err(|e| format!("{id}: {e}"))
+    let mut seq = oeis::parse_bfile(&text).map_err(|e| format!("{id}: {e}"))?;
+    // The description is nice to have: if it can't be fetched, draw anyway.
+    seq.name = ureq::get(&oeis::json_url(id))
+        .header("User-Agent", "deepslope")
+        .call()
+        .ok()
+        .and_then(|mut r| r.body_mut().read_to_string().ok())
+        .and_then(|json| oeis::parse_name(&json));
+    Ok(seq)
 }
 
 struct Drawing {
     points: Vec<Point>,
     /// Extra information for the user, e.g. skipped zeros.
     note: String,
+    /// A title for the picture, e.g. an OEIS sequence's id and description.
+    caption: Option<String>,
 }
 
 /// What an `oeis <id> [count]` input refers to.
@@ -166,6 +182,7 @@ fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
     let mut words = text.split_whitespace();
     let first = words.next().unwrap_or("");
     let mut note = String::new();
+    let mut caption = None;
     let numbers = if let Some(parsed) = parse_oeis_input(text) {
         let (id, count) = parsed?;
         let seq = cache.get(&id).ok_or_else(|| format!("press Enter to fetch {id} from OEIS"))?;
@@ -180,6 +197,10 @@ fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
             }
         }
         note = parts.join("; ");
+        caption = Some(match &seq.name {
+            Some(name) => format!("{id}: {name}"),
+            None => id.clone(),
+        });
         seq.numbers.iter().copied().take(count).collect()
     } else if let Some(list) = deepslope::List::from_name(first) {
         let n: usize = match (words.next(), words.next()) {
@@ -191,7 +212,7 @@ fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
         deepslope::parse_numbers(text).map_err(|e| e.to_string())?
     };
     let points = deepslope::points(&numbers).map_err(|e| e.to_string())?;
-    Ok(Drawing { points, note })
+    Ok(Drawing { points, note, caption })
 }
 
 /// Remove `flag value` from `args` and return the value, if present.
@@ -255,6 +276,9 @@ impl eframe::App for Viewer {
                 ui.selectable_value(&mut self.scale, Scale::LogRadial, "Log");
                 ui.selectable_value(&mut self.scale, Scale::Linear, "Linear");
             });
+            if let Ok(Drawing { caption: Some(c), .. }) = &self.result {
+                ui.add(egui::Label::new(egui::RichText::new(c).strong()).wrap());
+            }
             match &self.result {
                 Ok(d) if d.note.is_empty() => {
                     ui.label(format!("{} segments", d.points.len().saturating_sub(1)))

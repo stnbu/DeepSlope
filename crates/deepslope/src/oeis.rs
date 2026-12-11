@@ -60,6 +60,8 @@ pub struct Sequence {
     /// Set when the b-file had more terms that were too large for `f64`
     /// (beyond about 1.8e308); the sequence stops just before the first one.
     pub stopped_at_huge_term: bool,
+    /// The sequence's short description (OEIS "name"), if it was fetched.
+    pub name: Option<String>,
 }
 
 /// Parse a b-file: lines of `index value`, with `#` comments and blank lines.
@@ -67,7 +69,12 @@ pub struct Sequence {
 /// CHOICES: zero terms are skipped (counted in `zeros_skipped`), and the
 /// sequence is cut short at the first term too large for `f64`.
 pub fn parse_bfile(text: &str) -> Result<Sequence, OeisError> {
-    let mut seq = Sequence { numbers: Vec::new(), zeros_skipped: 0, stopped_at_huge_term: false };
+    let mut seq = Sequence {
+        numbers: Vec::new(),
+        zeros_skipped: 0,
+        stopped_at_huge_term: false,
+        name: None,
+    };
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -99,6 +106,39 @@ pub fn parse_bfile(text: &str) -> Result<Sequence, OeisError> {
     Ok(seq)
 }
 
+/// Pull the short description (the first `"name"` field) out of the JSON
+/// returned by `json_url`. A small hand-rolled reader, so this crate keeps
+/// no dependencies; returns `None` if the field is missing or malformed.
+pub fn parse_name(json: &str) -> Option<String> {
+    let after_key = &json[json.find("\"name\"")? + 6..];
+    let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start();
+    let mut chars = after_colon.strip_prefix('"')?.chars();
+    let mut out = String::new();
+    loop {
+        match chars.next()? {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' | 'b' | 'f' => {}
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    let mut code = u32::from_str_radix(&hex, 16).ok()?;
+                    // Surrogate pair: \uD83D\uDE00 and the like.
+                    if (0xD800..0xDC00).contains(&code) {
+                        let rest: String = chars.by_ref().take(6).collect();
+                        let low = u32::from_str_radix(rest.strip_prefix("\\u")?, 16).ok()?;
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low.checked_sub(0xDC00)?);
+                    }
+                    out.push(char::from_u32(code)?);
+                }
+                c => out.push(c), // \" \\ \/
+            },
+            c => out.push(c),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +167,19 @@ mod tests {
         let s = parse_bfile(&format!("1 5\n2 {huge}\n3 7\n")).unwrap();
         assert_eq!(s.numbers, vec![5.0]);
         assert!(s.stopped_at_huge_term);
+    }
+
+    #[test]
+    fn name_from_json() {
+        let json = r#"[ { "number": 45, "id": "M0692", "data": "0,1,1",
+            "name": "Fibonacci numbers: F(n) = F(n-1) + F(n-2) with \"F(0) = 0\" \u00e9 \ud83d\ude00.",
+            "comment": ["x"] } ]"#;
+        assert_eq!(
+            parse_name(json).unwrap(),
+            "Fibonacci numbers: F(n) = F(n-1) + F(n-2) with \"F(0) = 0\" é 😀."
+        );
+        assert_eq!(parse_name("[]"), None);
+        assert_eq!(parse_name(r#"{"name": "unterminated"#), None);
     }
 
     #[test]
