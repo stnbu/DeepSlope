@@ -3,7 +3,9 @@
 //! Usage:
 //!   deepslope                     the default demo: first 1000 Fibonacci numbers
 //!   deepslope 3 4 -2 5            numbers as arguments
-//!   deepslope fib 50              the first 50 Fibonacci numbers
+//!   deepslope --list primes       a built-in list: fibonacci or primes
+//!   --count 50                    how many terms of --list (default 1000)
+//!   deepslope fib 50              the first 50 Fibonacci numbers (also: primes 50)
 //!   deepslope -f numbers.txt      numbers from a file (whitespace/comma separated)
 //!   echo "3 4 -2 5" | deepslope - numbers from stdin
 //!   deepslope --svg out.svg 3 4   write an SVG instead of opening a window
@@ -22,13 +24,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let svg_out = take_option(&mut args, "--svg")?;
     let file = take_option(&mut args, "-f")?;
+    let list = take_option(&mut args, "--list")?;
+    let count = take_option(&mut args, "--count")?;
     let scale = match take_option(&mut args, "--scale")?.as_deref() {
         None | Some("log") => Scale::LogRadial,
         Some("linear") => Scale::Linear,
         Some(other) => return Err(format!("unknown scale {other:?}: use linear or log").into()),
     };
 
-    let text = if let Some(path) = file {
+    if count.is_some() && list.is_none() {
+        return Err("--count only works with --list".into());
+    }
+    let text = if let Some(name) = list {
+        let list = deepslope::List::from_name(&name)
+            .ok_or_else(|| format!("unknown list {name:?}: use {}", deepslope::List::NAMES))?;
+        let count = count.as_deref().unwrap_or("1000");
+        count.parse::<usize>().map_err(|_| format!("--count needs a whole number, got {count:?}"))?;
+        let word = match list {
+            deepslope::List::Fibonacci => "fib",
+            deepslope::List::Primes => "primes",
+        };
+        format!("{word} {count}")
+    } else if let Some(path) = file {
         std::fs::read_to_string(path)?
     } else if args.len() == 1 && args[0] == "-" {
         let mut s = String::new();
@@ -61,16 +78,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Input text → polyline. `fib N` means the first N Fibonacci numbers;
-/// anything else is a list of numbers.
+/// Input text → polyline. `fib N` or `primes N` means the first N terms of
+/// that built-in list; anything else is a list of numbers.
 fn compute(text: &str) -> Result<Vec<Point>, String> {
     let mut words = text.split_whitespace();
-    let numbers = if words.next() == Some("fib") {
+    let first = words.next().unwrap_or("");
+    let numbers = if let Some(list) = deepslope::List::from_name(first) {
         let n: usize = match (words.next(), words.next()) {
-            (Some(n), None) => n.parse().map_err(|_| format!("fib needs a count, got {n:?}"))?,
-            _ => return Err("write it as: fib 1000".into()),
+            (Some(n), None) => n.parse().map_err(|_| format!("{first} needs a count, got {n:?}"))?,
+            _ => return Err(format!("write it as: {first} 1000")),
         };
-        deepslope::fibonacci(n)
+        list.generate(n)
     } else {
         deepslope::parse_numbers(text).map_err(|e| e.to_string())?
     };
@@ -110,7 +128,7 @@ impl eframe::App for Viewer {
                 ui.label("Numbers:");
                 let edit = egui::TextEdit::singleline(&mut self.text)
                     .desired_width(ui.available_width() - 260.0)
-                    .hint_text("e.g. 3 4 -2 5, or fib 1000");
+                    .hint_text("e.g. 3 4 -2 5, fib 1000 or primes 1000");
                 if ui.add(edit).changed() {
                     self.result = compute(&self.text);
                 }

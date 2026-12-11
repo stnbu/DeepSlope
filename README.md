@@ -18,6 +18,8 @@ Draws a "relative slope" polyline from a list of nonzero numbers.
 
     cargo run --release                          # demo: first 1000 Fibonacci numbers
     cargo run --release -- fib 30                # first 30 Fibonacci numbers
+    cargo run --release -- --list primes         # built-in list: fibonacci or primes
+    cargo run --release -- --list primes --count 50   # first 50 primes (default 1000)
     cargo run --release -- --scale linear        # true proportions instead of log
     cargo run --release -- 3 4 -2 5 1 -1 2      # your own numbers
     cargo run --release -- -f numbers.txt        # numbers from a file
