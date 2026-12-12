@@ -66,6 +66,7 @@ deepslope 3 4 -2 5 1 -1 2          # your own numbers
 deepslope fib 30                   # the first 30 Fibonacci numbers
 deepslope --oeis A005132           # a sequence from the OEIS (first 1000 terms)
 deepslope --oeis 40 --count 5000   # the first 5000 primes
+deepslope --ec                     # x values from a toy elliptic curve
 deepslope -f numbers.txt           # numbers from a file
 echo "1 1 1 1 1 1 1 1" | deepslope -   # numbers from standard input
 deepslope --svg out.svg --oeis A002487  # save an SVG instead of opening a window
@@ -78,8 +79,9 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 | Option | Meaning |
 | --- | --- |
 | `--oeis ID` | Fetch a sequence from [oeis.org](https://oeis.org). Accepts `A000045`, `A45` or `45`. |
-| `--count N` | How many terms of `--oeis` to draw. Default 1000. |
-| `--scale log\|linear` | How to fit the picture (see below). Default `log`. |
+| `--ec` | Use x values from the toy elliptic curve (see below). |
+| `--count N` | How many terms of `--oeis` or `--ec` to draw. Default 1000. |
+| `--scale log\|linear` | How to fit the picture (see below). Default `log`, or `linear` for `--ec`. |
 | `--svg FILE` | Write an SVG file and exit, without opening a window. |
 | `-f FILE` | Read numbers from a file. |
 | `-` | Read numbers from standard input. |
@@ -87,7 +89,7 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 ### The window
 
 - The input box at the top accepts anything you could pass on the command
-  line: a list of numbers, `fib N`, or `oeis ID [N]`. The picture redraws as
+  line: a list of numbers, `fib N`, `ec [N]`, or `oeis ID [N]`. The picture redraws as
   you type. For `oeis`, press **Enter** to fetch the sequence.
 - **Log / Linear** switches the scale.
 - The red dot marks the start. For OEIS sequences, the sequence's short
@@ -127,12 +129,53 @@ Some sequences worth trying:
 | A000108 | Catalan numbers | A dense rosette |
 | A033999 | 1, −1, 1, −1, … | A check of the negative-number rules |
 
+## Toy elliptic curve (`--ec`)
+
+`--ec` makes its numbers the way elliptic-curve cryptography does, just with
+tiny values. The curve is
+
+    y² = x³ + 7  (mod 1051)
+
+which is the equation of Bitcoin's curve (secp256k1) with a 4-digit prime in
+place of a 78-digit one. Starting from the point G = (3, 385), it adds G over
+and over to get G, 2G, 3G, …, and keeps each point's **x** as the next number.
+
+Each addition is the textbook "chord and tangent" rule, all done mod 1051:
+
+1. **Slope.** Take the line through the two points. When adding a point to
+   itself (2G), use the tangent there, whose slope is (3x² + a) / 2y.
+2. **Intersection.** That line meets the curve at exactly one more point, with
+   x₃ = slope² − x₁ − x₂.
+3. **Flip.** Reflect that point over the x axis (negate y). The result is the sum.
+
+Division mod a prime means multiplying by an inverse. The code is in
+[`crates/deepslope/src/ec.rs`](crates/deepslope/src/ec.rs), with comments for
+each step.
+
+Why this curve:
+
+- **It has 1093 points**, including the "point at infinity", and 1093 is prime.
+  So the group is cyclic, and G visits every point before coming back. The
+  default 1000 terms never repeat.
+- **No zeros to deal with.** x = 0 never happens on this curve, because 7 has
+  no square root mod 1051. The point at infinity (1093·G) has no x, so it is
+  skipped. With `--count` above 1092 the pattern simply starts over.
+- **Hidden symmetry.** kG and (1093 − k)G are mirror images with the same x,
+  so the second half of the cycle replays the first half's x values backwards.
+
+The values stay between 1 and 1050, so `--ec` uses the linear scale by default.
+The result looks like a random walk of loops, which is the point: those x values
+are meant to look unpredictable.
+
+![Toy elliptic curve](docs/ec.svg)
+
 ## Project layout
 
 ```
-crates/deepslope/        core library: numbers → points, scaling, SVG, OEIS parsing
+crates/deepslope/        core library: numbers → points, scaling, SVG, OEIS, toy curve
   src/lib.rs             the rule, scales, fit-to-box, SVG output
   src/oeis.rs            OEIS ids, URLs, b-file and description parsing
+  src/ec.rs              the toy elliptic curve
 crates/deepslope-app/    the `deepslope` program: command line + window (egui)
 docs/                    images for this README
 ```
@@ -149,7 +192,8 @@ cargo test
 ```
 
 The tests cover the rule (including the negative-number and 45° cases), input
-parsing, fitting to the window, 1000 Fibonacci terms, and OEIS parsing.
+parsing, fitting to the window, 1000 Fibonacci terms, OEIS parsing, and the
+elliptic curve (every point is on the curve, 2G is right, the group has 1093 points).
 
 ## Notes for a web version
 

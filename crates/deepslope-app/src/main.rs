@@ -4,8 +4,9 @@
 //!   deepslope                     the default demo: first 1000 Fibonacci numbers
 //!   deepslope 3 4 -2 5            numbers as arguments
 //!   deepslope --oeis A000045      a sequence fetched from oeis.org (its b-file)
-//!   --count 50                    how many terms of --oeis (default 1000)
+//!   --count 50                    how many terms of --oeis / --ec (default 1000)
 //!   deepslope fib 50              the first 50 Fibonacci numbers (built in, offline)
+//!   deepslope --ec                x of G, 2G, 3G, ... on a toy elliptic curve
 //!   deepslope -f numbers.txt      numbers from a file (whitespace/comma separated)
 //!   echo "3 4 -2 5" | deepslope - numbers from stdin
 //!   deepslope --svg out.svg 3 4   write an SVG instead of opening a window
@@ -32,12 +33,15 @@ Input (pick one; with none, the first 1000 Fibonacci numbers are drawn):
   NUMBERS...           numbers as arguments, e.g. 3 4 -2 5
   fib N                the first N Fibonacci numbers (built in, works offline)
   --oeis ID            a sequence from oeis.org, e.g. A000045, A45 or 45
+  --ec                 x of G, 2G, 3G, ... on the toy elliptic curve
+                       y^2 = x^3 + 7 (mod 1051), G = (3, 385)
   -f FILE              numbers from a file (separated by spaces, commas or newlines)
   -                    numbers from standard input
 
 Options:
-  --count N            how many terms of --oeis to draw (default 1000)
-  --scale log|linear   how to fit the picture to the window (default log)
+  --count N            how many terms of --oeis or --ec to draw (default 1000)
+  --scale log|linear   how to fit the picture to the window
+                       (default log; linear for --ec)
   --svg FILE           write an SVG picture instead of opening a window
   -h, --help           show this help
 ";
@@ -65,11 +69,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    let ec = take_flag(&mut args, "--ec");
     let svg_out = take_option(&mut args, "--svg")?;
     let file = take_option(&mut args, "-f")?;
     let oeis_id = take_option(&mut args, "--oeis")?;
     let count = take_option(&mut args, "--count")?;
     let scale = match take_option(&mut args, "--scale")?.as_deref() {
+        // --ec values stay between 1 and 1050, so true proportions suit it.
+        None if ec => Scale::Linear,
         None | Some("log") => Scale::LogRadial,
         Some("linear") => Scale::Linear,
         Some(other) => return Err(format!("unknown scale {other:?}: use linear or log").into()),
@@ -81,13 +88,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let count = match count {
         None => DEFAULT_COUNT,
-        Some(_) if oeis_id.is_none() => {
-            return Err("--count only works with --oeis".into())
+        Some(_) if oeis_id.is_none() && !ec => {
+            return Err("--count only works with --oeis or --ec".into())
         }
         Some(c) => c.parse().map_err(|_| format!("--count needs a whole number, got {c:?}"))?,
     };
+    if ec && oeis_id.is_some() {
+        return Err("use either --ec or --oeis, not both".into());
+    }
     let mut cache = OeisCache::new();
-    let text = if let Some(id) = oeis_id {
+    let text = if ec {
+        format!("ec {count}")
+    } else if let Some(id) = oeis_id {
         let id = oeis::normalize_id(&id).map_err(|e| e.to_string())?;
         cache.insert(id.clone(), fetch_oeis(&id)?);
         format!("oeis {id} {count}")
@@ -188,7 +200,7 @@ fn parse_oeis_input(text: &str) -> Option<Result<(String, usize), String>> {
     })())
 }
 
-/// Input text → polyline. `fib N` or `oeis ID [N]` means the first
+/// Input text → polyline. `fib N`, `ec [N]` or `oeis ID [N]` means the first
 /// N terms of that sequence (OEIS ones must already be in `cache`); anything
 /// else is a list of numbers.
 fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
@@ -221,11 +233,36 @@ fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
             _ => return Err(format!("write it as: {first} 1000")),
         };
         deepslope::fibonacci(n)
+    } else if first == "ec" {
+        let n: usize = match (words.next(), words.next()) {
+            (None, _) => DEFAULT_COUNT,
+            (Some(n), None) => n.parse().map_err(|_| format!("ec needs a count, got {n:?}"))?,
+            _ => return Err("write it as: ec 1000".into()),
+        };
+        let (gx, gy) = deepslope::ec::TOY_G;
+        let c = deepslope::ec::TOY;
+        caption = Some(format!(
+            "Toy elliptic curve y² = x³ + {} (mod {}): x of G, 2G, 3G, … with G = ({gx}, {gy})",
+            c.b, c.p
+        ));
+        note = format!(
+            "{} points; the pattern repeats every {} terms",
+            deepslope::ec::TOY_ORDER,
+            deepslope::ec::TOY_ORDER - 1
+        );
+        deepslope::ec::toy_sequence(n)
     } else {
         deepslope::parse_numbers(text).map_err(|e| e.to_string())?
     };
     let points = deepslope::points(&numbers).map_err(|e| e.to_string())?;
     Ok(Drawing { points, note, caption })
+}
+
+/// Remove a value-less `flag` from `args`; true if it was there.
+fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    let before = args.len();
+    args.retain(|a| a != flag);
+    args.len() != before
 }
 
 /// Remove `flag value` from `args` and return the value, if present.
@@ -277,7 +314,7 @@ impl eframe::App for Viewer {
                 ui.label("Numbers:");
                 let edit = egui::TextEdit::singleline(&mut self.text)
                     .desired_width(ui.available_width() - 260.0)
-                    .hint_text("e.g. 3 4 -2 5, fib 1000 or oeis A000045");
+                    .hint_text("e.g. 3 4 -2 5, fib 1000, ec 1000 or oeis A000045");
                 let response = ui.add(edit);
                 if response.changed() {
                     self.result = compute(&self.text, &self.cache);
