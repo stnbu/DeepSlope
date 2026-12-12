@@ -180,50 +180,160 @@ pub fn bounds(points: &[Point]) -> Option<(Point, Point)> {
     }))
 }
 
+/// Drawing options shared by the SVG output and the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Style {
+    /// Colour each segment (and triangle) along a start-to-end gradient.
+    pub color: bool,
+    /// Fill the triangle formed by each pair of neighbouring segments.
+    pub fill: bool,
+}
+
+/// How opaque filled triangles are (0 to 1). They overlap a lot, so they are
+/// see-through and the lines are drawn on top.
+pub const FILL_OPACITY: f64 = 0.3;
+/// Line colour when `Style::color` is off.
+pub const PLAIN_LINE: [u8; 3] = [0x1f, 0x6f, 0xeb];
+/// Start marker colour (black, so it never clashes with the gradient).
+pub const START_MARK: [u8; 3] = [0x22, 0x22, 0x22];
+
+/// The triangles for `Style::fill`: for each step, the start of segment `n`,
+/// the shared corner, and the end of segment `n + 1`. That is three
+/// consecutive vertices. For `k` points there are `k - 2` triangles.
+pub fn triangles(points: &[Point]) -> impl Iterator<Item = [Point; 3]> + '_ {
+    points.windows(3).map(|w| [w[0], w[1], w[2]])
+}
+
+/// The colour for an item at `index` of `total`: the first is always the
+/// gradient's start colour and the last its end colour, however many there are.
+pub fn color_at(index: usize, total: usize) -> [u8; 3] {
+    gradient(if total > 1 { index as f64 / (total - 1) as f64 } else { 0.0 })
+}
+
+/// The start-to-end colour gradient, for `t` from 0 (first) to 1 (last).
+///
+/// It sweeps 240° around the colour wheel, from blue (hue 265°) back through
+/// cyan, green and yellow to red (hue 25°), while lightness rises a little. It
+/// works in OKLCH, a colour space where equal steps look equally different, so
+/// the change is even along the way and the two ends are as far apart as a
+/// sweep can make them. Not going the full 360° keeps the ends from meeting.
+pub fn gradient(t: f64) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let hue = (265.0 - 240.0 * t).to_radians();
+    let lightness = 0.52 + 0.18 * t;
+    let chroma = 0.16;
+    oklab_to_srgb(lightness, chroma * hue.cos(), chroma * hue.sin())
+}
+
+/// OKLab → 8-bit sRGB (out-of-gamut colours are clipped).
+fn oklab_to_srgb(l: f64, a: f64, b: f64) -> [u8; 3] {
+    let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548 * b).powi(3);
+    let linear = [
+        4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
+        -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
+        -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701 * s_,
+    ];
+    linear.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        let srgb = if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (srgb * 255.0).round() as u8
+    })
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
 /// Render the polyline as a standalone SVG, scaled to fit `width` x `height`.
 pub fn to_svg(points: &[Point], width: f64, height: f64) -> String {
-    to_svg_with_caption(points, width, height, None)
+    to_svg_styled(points, width, height, None, Style::default())
 }
 
 /// Like `to_svg`, with an optional caption along the top (e.g. the sequence's
-/// description). The drawing is moved down to make room for it.
-pub fn to_svg_with_caption(points: &[Point], width: f64, height: f64, caption: Option<&str>) -> String {
+/// description) and drawing options. The drawing moves down to make room for
+/// the caption.
+pub fn to_svg_styled(
+    points: &[Point],
+    width: f64,
+    height: f64,
+    caption: Option<&str>,
+    style: Style,
+) -> String {
     let top = if caption.is_some() { 28.0 } else { 0.0 };
     let fit = Fit::new(points, width, height - top, 20.0);
-    let caption = caption
-        .map(|c| {
-            // SVG text doesn't wrap: shorten to roughly what fits (~7px a character).
-            let max = ((width - 24.0) / 7.0).max(10.0) as usize;
-            let c = if c.chars().count() > max {
-                format!("{}…", c.chars().take(max - 1).collect::<String>())
-            } else {
-                c.to_string()
-            };
-            format!(
-                "<text x=\"12\" y=\"20\" font-family=\"sans-serif\" font-size=\"14\" \
+    let screen = |p: Point| {
+        let (x, y) = fit.apply(p);
+        (x, y + top)
+    };
+    let mut body = String::new();
+    if let Some(c) = caption {
+        // SVG text doesn't wrap: shorten to roughly what fits (~7px a character).
+        let max = ((width - 24.0) / 7.0).max(10.0) as usize;
+        let c = if c.chars().count() > max {
+            format!("{}…", c.chars().take(max - 1).collect::<String>())
+        } else {
+            c.to_string()
+        };
+        body += &format!(
+            "<text x=\"12\" y=\"20\" font-family=\"sans-serif\" font-size=\"14\" \
 fill=\"#333\">{}</text>\n",
-                xml_escape(&c)
-            )
-        })
-        .unwrap_or_default();
-    let path: Vec<String> = points
-        .iter()
-        .map(|&p| {
-            let (x, y) = fit.apply(p);
-            format!("{x:.2},{:.2}", y + top)
-        })
-        .collect();
-    let (ox, oy) = fit.apply(Point { x: 0.0, y: 0.0 });
-    let oy = oy + top;
+            xml_escape(&c)
+        );
+    }
+    if style.fill {
+        let total = points.len().saturating_sub(2);
+        body += &format!("<g fill-opacity=\"{FILL_OPACITY}\" stroke=\"none\">\n");
+        for (i, tri) in triangles(points).enumerate() {
+            let color = if style.color { color_at(i, total) } else { PLAIN_LINE };
+            let [a, b, c] = tri.map(screen);
+            body += &format!(
+                "<polygon points=\"{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}\" fill=\"{}\"/>\n",
+                a.0, a.1, b.0, b.1, c.0, c.1,
+                hex(color)
+            );
+        }
+        body += "</g>\n";
+    }
+    if style.color {
+        // One <line> per segment, each with its own colour.
+        let total = points.len().saturating_sub(1);
+        body += "<g stroke-width=\"2\" stroke-linecap=\"round\">\n";
+        for (i, w) in points.windows(2).enumerate() {
+            let (a, b) = (screen(w[0]), screen(w[1]));
+            body += &format!(
+                "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\"/>\n",
+                a.0, a.1, b.0, b.1,
+                hex(color_at(i, total))
+            );
+        }
+        body += "</g>\n";
+    } else {
+        let path: Vec<String> = points
+            .iter()
+            .map(|&p| {
+                let (x, y) = screen(p);
+                format!("{x:.2},{y:.2}")
+            })
+            .collect();
+        body += &format!(
+            "<polyline points=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\" \
+stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n",
+            path.join(" "),
+            hex(PLAIN_LINE)
+        );
+    }
+    let (ox, oy) = screen(points.first().copied().unwrap_or(Point { x: 0.0, y: 0.0 }));
+    body += &format!(
+        "<circle cx=\"{ox:.2}\" cy=\"{oy:.2}\" r=\"4\" fill=\"{}\"/>\n",
+        hex(START_MARK)
+    );
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
 viewBox=\"0 0 {width} {height}\">\n\
 <rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n\
-{caption}<polyline points=\"{}\" fill=\"none\" stroke=\"#1f6feb\" stroke-width=\"2\" \
-stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n\
-<circle cx=\"{ox:.2}\" cy=\"{oy:.2}\" r=\"4\" fill=\"#d1242f\"/>\n\
-</svg>\n",
-        path.join(" ")
+{body}</svg>\n"
     )
 }
 
@@ -371,6 +481,31 @@ mod tests {
     fn parses_commas_and_whitespace() {
         assert_eq!(parse_numbers("3, 4 -2\n5.5").unwrap(), vec![3.0, 4.0, -2.0, 5.5]);
         assert!(matches!(parse_numbers("1 x"), Err(Error::Parse { index: 1, .. })));
+    }
+
+    #[test]
+    fn gradient_ends_are_fixed_and_distinct() {
+        // Same first and last colours whatever the count.
+        for total in [2, 10, 1000] {
+            assert_eq!(color_at(0, total), gradient(0.0));
+            assert_eq!(color_at(total - 1, total), gradient(1.0));
+        }
+        let [r0, g0, b0] = gradient(0.0);
+        let [r1, g1, b1] = gradient(1.0);
+        assert!(b0 > r0 && b0 > g0, "start should be blue: {:?}", gradient(0.0));
+        assert!(r1 > g1 && r1 > b1, "end should be red: {:?}", gradient(1.0));
+    }
+
+    #[test]
+    fn triangles_use_three_consecutive_corners() {
+        let p = points(&[1.0, 1.0, 1.0]).unwrap();
+        let t: Vec<_> = triangles(&p).collect();
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0], [p[0], p[1], p[2]]);
+        assert_eq!(t[1], [p[1], p[2], p[3]]);
+        let svg = to_svg_styled(&p, 100.0, 100.0, None, Style { color: true, fill: true });
+        assert_eq!(svg.matches("<polygon").count(), 2);
+        assert_eq!(svg.matches("<line").count(), 3);
     }
 
     #[test]

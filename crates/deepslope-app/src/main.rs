@@ -11,6 +11,8 @@
 //!   echo "3 4 -2 5" | deepslope - numbers from stdin
 //!   deepslope --svg out.svg 3 4   write an SVG instead of opening a window
 //!   --scale linear|log            how to fit the picture (default: log)
+//!   --color                       colour segments from blue (first) to red (last)
+//!   --fill                        fill the triangle between neighbouring segments
 //!
 //! In the window you can edit the input and switch the scale; it redraws.
 //! Typing `oeis <id>` fetches the sequence when you press Enter.
@@ -42,6 +44,8 @@ Options:
   --count N            how many terms of --oeis or --ec to draw (default 1000)
   --scale log|linear   how to fit the picture to the window
                        (default log; linear for --ec)
+  --color              colour the path from blue (first segment) to red (last)
+  --fill               fill the triangle made by each pair of neighbouring segments
   --svg FILE           write an SVG picture instead of opening a window
   -h, --help           show this help
 ";
@@ -70,6 +74,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let ec = take_flag(&mut args, "--ec");
+    let style = deepslope::Style {
+        color: take_flag(&mut args, "--color"),
+        fill: take_flag(&mut args, "--fill"),
+    };
     let svg_out = take_option(&mut args, "--svg")?;
     let file = take_option(&mut args, "-f")?;
     let oeis_id = take_option(&mut args, "--oeis")?;
@@ -120,11 +128,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !drawing.note.is_empty() {
             eprintln!("{}", drawing.note);
         }
-        let svg = deepslope::to_svg_with_caption(
+        let svg = deepslope::to_svg_styled(
             &scale.apply(&drawing.points),
             800.0,
             600.0,
             drawing.caption.as_deref(),
+            style,
         );
         std::fs::write(&path, svg)?;
         eprintln!("wrote {path}");
@@ -140,7 +149,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "DeepSlope",
         options,
-        Box::new(move |_cc| Ok(Box::new(Viewer::new(text.trim().to_string(), scale, cache)))),
+        Box::new(move |_cc| Ok(Box::new(Viewer::new(text.trim().to_string(), scale, style, cache)))),
     )?;
     Ok(())
 }
@@ -279,6 +288,7 @@ fn take_option(args: &mut Vec<String>, flag: &str) -> Result<Option<String>, Str
 }
 
 struct Viewer {
+    style: deepslope::Style,
     text: String,
     scale: Scale,
     cache: OeisCache,
@@ -286,9 +296,9 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn new(text: String, scale: Scale, cache: OeisCache) -> Self {
+    fn new(text: String, scale: Scale, style: deepslope::Style, cache: OeisCache) -> Self {
         let result = compute(&text, &cache);
-        Viewer { text, scale, cache, result }
+        Viewer { style, text, scale, cache, result }
     }
 
     /// On Enter: fetch an OEIS sequence we don't have yet.
@@ -313,7 +323,7 @@ impl eframe::App for Viewer {
             ui.horizontal(|ui| {
                 ui.label("Numbers:");
                 let edit = egui::TextEdit::singleline(&mut self.text)
-                    .desired_width(ui.available_width() - 260.0)
+                    .desired_width(ui.available_width() - 400.0)
                     .hint_text("e.g. 3 4 -2 5, fib 1000, ec 1000 or oeis A000045");
                 let response = ui.add(edit);
                 if response.changed() {
@@ -325,6 +335,8 @@ impl eframe::App for Viewer {
                 ui.label("Scale:");
                 ui.selectable_value(&mut self.scale, Scale::LogRadial, "Log");
                 ui.selectable_value(&mut self.scale, Scale::Linear, "Linear");
+                ui.checkbox(&mut self.style.color, "Color");
+                ui.checkbox(&mut self.style.fill, "Fill");
             });
             if let Ok(Drawing { caption: Some(c), .. }) = &self.result {
                 ui.add(egui::Label::new(egui::RichText::new(c).strong()).wrap());
@@ -353,15 +365,50 @@ impl eframe::App for Viewer {
                     egui::pos2(rect.left() + x as f32, rect.top() + y as f32)
                 };
                 let line: Vec<egui::Pos2> = pts.iter().map(|&p| to_screen(p)).collect();
-                let blue = egui::Color32::from_rgb(0x1f, 0x6f, 0xeb);
+                let rgb = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
+                let plain = rgb(deepslope::PLAIN_LINE);
                 let painter = ui.painter_at(rect);
-                painter.add(egui::Shape::line(line.clone(), egui::Stroke::new(1.5, blue)));
+                if self.style.fill {
+                    // One mesh for all triangles: fast even with thousands.
+                    let total = line.len().saturating_sub(2);
+                    let alpha = (deepslope::FILL_OPACITY * 255.0).round() as u8;
+                    let mut mesh = egui::Mesh::default();
+                    for (i, tri) in line.windows(3).enumerate() {
+                        let [r, g, b] = if self.style.color {
+                            deepslope::color_at(i, total)
+                        } else {
+                            deepslope::PLAIN_LINE
+                        };
+                        let color = egui::Color32::from_rgba_unmultiplied(r, g, b, alpha);
+                        let base = mesh.vertices.len() as u32;
+                        for &p in tri {
+                            mesh.colored_vertex(p, color);
+                        }
+                        mesh.add_triangle(base, base + 1, base + 2);
+                    }
+                    painter.add(egui::Shape::mesh(mesh));
+                }
+                if self.style.color {
+                    let total = line.len().saturating_sub(1);
+                    for (i, w) in line.windows(2).enumerate() {
+                        let color = rgb(deepslope::color_at(i, total));
+                        painter.line_segment([w[0], w[1]], egui::Stroke::new(1.5, color));
+                    }
+                } else {
+                    painter.add(egui::Shape::line(line.clone(), egui::Stroke::new(1.5, plain)));
+                }
                 if line.len() <= 200 {
-                    for &p in &line[1..] {
-                        painter.circle_filled(p, 2.5, blue);
+                    let total = line.len() - 1;
+                    for (i, &p) in line.iter().enumerate().skip(1) {
+                        let color = if self.style.color {
+                            rgb(deepslope::color_at(i - 1, total))
+                        } else {
+                            plain
+                        };
+                        painter.circle_filled(p, 2.5, color);
                     }
                 }
-                painter.circle_filled(line[0], 5.0, egui::Color32::from_rgb(0xd1, 0x24, 0x2f));
+                painter.circle_filled(line[0], 5.0, rgb(deepslope::START_MARK));
             });
     }
 }

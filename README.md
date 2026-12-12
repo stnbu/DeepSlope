@@ -69,6 +69,7 @@ deepslope --oeis 40 --count 5000   # the first 5000 primes
 deepslope --ec                     # y values from a toy elliptic curve
 deepslope -f numbers.txt           # numbers from a file
 echo "1 1 1 1 1 1 1 1" | deepslope -   # numbers from standard input
+deepslope --oeis A002487 --color --fill  # colour gradient and filled triangles
 deepslope --svg out.svg --oeis A002487  # save an SVG instead of opening a window
 deepslope --help
 ```
@@ -82,6 +83,8 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 | `--ec` | Use y values from the toy elliptic curve (see below). |
 | `--count N` | How many terms of `--oeis` or `--ec` to draw. Default 1000. |
 | `--scale log\|linear` | How to fit the picture (see below). Default `log`, or `linear` for `--ec`. |
+| `--color` | Colour the path from blue (first segment) to red (last). See below. |
+| `--fill` | Fill the triangle made by each pair of neighbouring segments. See below. |
 | `--svg FILE` | Write an SVG file and exit, without opening a window. |
 | `-f FILE` | Read numbers from a file. |
 | `-` | Read numbers from standard input. |
@@ -91,9 +94,31 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 - The input box at the top accepts anything you could pass on the command
   line: a list of numbers, `fib N`, `ec [N]`, or `oeis ID [N]`. The picture redraws as
   you type. For `oeis`, press **Enter** to fetch the sequence.
-- **Log / Linear** switches the scale.
-- The red dot marks the start. For OEIS sequences, the sequence's short
+- **Log / Linear** switches the scale, and the **Color** and **Fill**
+  checkboxes turn those on and off.
+- The black dot marks the start. For OEIS sequences, the sequence's short
   description is shown above the picture.
+
+### Colour and triangles
+
+`--color` colours each segment by its position in the list. The first segment
+is always blue and the last always red, whatever `--count` is, with the colour
+moving smoothly between them through cyan, green, yellow and orange. That makes
+early and late parts of the path easy to tell apart, even where they overlap.
+
+The gradient sweeps two thirds of the way round the colour wheel, so its ends
+don't meet. It is computed in OKLCH, a colour space where equal steps look
+equally different, so no stretch of the path gets an unfairly large or small
+share of the change. The code is `gradient` in
+[`crates/deepslope/src/lib.rs`](crates/deepslope/src/lib.rs).
+
+`--fill` fills a triangle at every step: the start of segment n, the corner
+where segments n and n+1 meet, and the end of segment n+1. The triangles are
+see-through (30% opaque) because they overlap heavily, and the lines are drawn
+on top. With `--color`, each triangle takes the colour of its position;
+without it, they are a pale blue.
+
+![Stern's diatomic sequence with --color --fill](docs/A002487-color-fill.svg)
 
 ### Scales
 
