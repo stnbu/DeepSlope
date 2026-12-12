@@ -6,12 +6,13 @@
 //! group is cyclic and every point except infinity generates all of it.
 //!
 //! The sequence is `G, 2G, 3G, ...` where `G = (3, 385)`, and we keep only
-//! each point's x. Two facts worth knowing when you look at the picture:
-//! - `kG` and `(1093 - k)G` are mirror images (same x, opposite y), so the
-//!   x values of the second half run backwards through the first half.
-//! - After 1092 steps we reach infinity (no x; skipped) and the cycle repeats.
-//! - x = 0 never occurs on this curve (7 has no square root mod 1051), so no
-//!   zeros need handling.
+//! each point's y. Things worth knowing when you look at the picture:
+//! - `kG` and `(1093 - k)G` are mirror images (same x, y and 1051 - y), so
+//!   the second half of the cycle replays the first half backwards, with
+//!   each y replaced by 1051 - y.
+//! - After 1092 steps we reach infinity (no y; skipped) and the cycle repeats.
+//! - y = 0 never occurs: such a point would have order 2, and 2 doesn't
+//!   divide the prime 1093. So no zeros need handling.
 
 /// A curve `y² = x³ + a·x + b` over the integers mod a prime `p`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,19 +77,19 @@ impl Curve {
         out
     }
 
-    /// x of `G, 2G, 3G, ...`, `count` terms. The point at infinity has no x
-    /// and is skipped, as are points with x = 0 (zeros aren't allowed).
-    pub fn x_sequence(&self, g: (u64, u64), count: usize) -> Vec<f64> {
+    /// y of `G, 2G, 3G, ...`, `count` terms. The point at infinity has no y
+    /// and is skipped, as are points with y = 0 (zeros aren't allowed).
+    pub fn y_sequence(&self, g: (u64, u64), count: usize) -> Vec<f64> {
         let mut out = Vec::with_capacity(count);
         let mut point: EcPoint = Some(g);
         while out.len() < count {
-            if let Some((x, _)) = point {
-                if x != 0 {
-                    out.push(x as f64);
+            if let Some((_, y)) = point {
+                if y != 0 {
+                    out.push(y as f64);
                 }
             }
             point = self.add(point, Some(g));
-            // If every point in G's cycle had x = 0 we'd never finish.
+            // If every point in G's cycle had y = 0 we'd never finish.
             if point == Some(g) && out.is_empty() {
                 break;
             }
@@ -97,9 +98,9 @@ impl Curve {
     }
 }
 
-/// `count` x values from the toy curve, starting at G.
+/// `count` y values from the toy curve, starting at G.
 pub fn toy_sequence(count: usize) -> Vec<f64> {
-    TOY.x_sequence(TOY_G, count)
+    TOY.y_sequence(TOY_G, count)
 }
 
 fn sub(a: u64, b: u64, p: u64) -> u64 {
@@ -134,13 +135,15 @@ mod tests {
 
     #[test]
     fn sequence_skips_infinity_and_mirrors() {
-        let xs = toy_sequence(2000);
-        assert_eq!(xs.len(), 2000);
-        assert_eq!(&xs[..4], &[3.0, 38.0, 969.0, 368.0]);
-        assert!(xs.iter().all(|&x| x > 0.0 && x < 1051.0));
-        // kG and (N-k)G share x: index k-1 and N-k-1.
-        assert_eq!(xs[0], xs[TOY_ORDER - 2]);
+        let ys = toy_sequence(2000);
+        assert_eq!(ys.len(), 2000);
+        assert_eq!(&ys[..4], &[385.0, 617.0, 779.0, 565.0]);
+        assert!(ys.iter().all(|&y| y > 0.0 && y < 1051.0));
+        // kG and (N-k)G are mirrors: y and 1051 - y (index k-1 and N-k-1).
+        for k in 1..TOY_ORDER {
+            assert_eq!(ys[k - 1] + ys[TOY_ORDER - k - 1], 1051.0);
+        }
         // After N-1 finite points the cycle restarts at G.
-        assert_eq!(xs[TOY_ORDER - 1], 3.0);
+        assert_eq!(ys[TOY_ORDER - 1], 385.0);
     }
 }

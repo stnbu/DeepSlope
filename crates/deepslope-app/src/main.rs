@@ -6,7 +6,7 @@
 //!   deepslope --oeis A000045      a sequence fetched from oeis.org (its b-file)
 //!   --count 50                    how many terms of --oeis / --ec (default 1000)
 //!   deepslope fib 50              the first 50 Fibonacci numbers (built in, offline)
-//!   deepslope --ec                x of G, 2G, 3G, ... on a toy elliptic curve
+//!   deepslope --ec                y of G, 2G, 3G, ... on a toy elliptic curve
 //!   deepslope -f numbers.txt      numbers from a file (whitespace/comma separated)
 //!   echo "3 4 -2 5" | deepslope - numbers from stdin
 //!   deepslope --svg out.svg 3 4   write an SVG instead of opening a window
@@ -33,7 +33,7 @@ Input (pick one; with none, the first 1000 Fibonacci numbers are drawn):
   NUMBERS...           numbers as arguments, e.g. 3 4 -2 5
   fib N                the first N Fibonacci numbers (built in, works offline)
   --oeis ID            a sequence from oeis.org, e.g. A000045, A45 or 45
-  --ec                 x of G, 2G, 3G, ... on the toy elliptic curve
+  --ec                 y of G, 2G, 3G, ... on the toy elliptic curve
                        y^2 = x^3 + 7 (mod 1051), G = (3, 385)
   -f FILE              numbers from a file (separated by spaces, commas or newlines)
   -                    numbers from standard input
@@ -242,7 +242,7 @@ fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
         let (gx, gy) = deepslope::ec::TOY_G;
         let c = deepslope::ec::TOY;
         caption = Some(format!(
-            "Toy elliptic curve y² = x³ + {} (mod {}): x of G, 2G, 3G, … with G = ({gx}, {gy})",
+            "Toy elliptic curve y² = x³ + {} (mod {}): y of G, 2G, 3G, … with G = ({gx}, {gy})",
             c.b, c.p
         ));
         note = format!(

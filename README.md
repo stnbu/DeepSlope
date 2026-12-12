@@ -66,7 +66,7 @@ deepslope 3 4 -2 5 1 -1 2          # your own numbers
 deepslope fib 30                   # the first 30 Fibonacci numbers
 deepslope --oeis A005132           # a sequence from the OEIS (first 1000 terms)
 deepslope --oeis 40 --count 5000   # the first 5000 primes
-deepslope --ec                     # x values from a toy elliptic curve
+deepslope --ec                     # y values from a toy elliptic curve
 deepslope -f numbers.txt           # numbers from a file
 echo "1 1 1 1 1 1 1 1" | deepslope -   # numbers from standard input
 deepslope --svg out.svg --oeis A002487  # save an SVG instead of opening a window
@@ -79,7 +79,7 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 | Option | Meaning |
 | --- | --- |
 | `--oeis ID` | Fetch a sequence from [oeis.org](https://oeis.org). Accepts `A000045`, `A45` or `45`. |
-| `--ec` | Use x values from the toy elliptic curve (see below). |
+| `--ec` | Use y values from the toy elliptic curve (see below). |
 | `--count N` | How many terms of `--oeis` or `--ec` to draw. Default 1000. |
 | `--scale log\|linear` | How to fit the picture (see below). Default `log`, or `linear` for `--ec`. |
 | `--svg FILE` | Write an SVG file and exit, without opening a window. |
@@ -138,7 +138,7 @@ tiny values. The curve is
 
 which is the equation of Bitcoin's curve (secp256k1) with a 4-digit prime in
 place of a 78-digit one. Starting from the point G = (3, 385), it adds G over
-and over to get G, 2G, 3G, …, and keeps each point's **x** as the next number.
+and over to get G, 2G, 3G, …, and keeps each point's **y** as the next number.
 
 Each addition is the textbook "chord and tangent" rule, all done mod 1051:
 
@@ -157,14 +157,15 @@ Why this curve:
 - **It has 1093 points**, including the "point at infinity", and 1093 is prime.
   So the group is cyclic, and G visits every point before coming back. The
   default 1000 terms never repeat.
-- **No zeros to deal with.** x = 0 never happens on this curve, because 7 has
-  no square root mod 1051. The point at infinity (1093·G) has no x, so it is
-  skipped. With `--count` above 1092 the pattern simply starts over.
-- **Hidden symmetry.** kG and (1093 − k)G are mirror images with the same x,
-  so the second half of the cycle replays the first half's x values backwards.
+- **No zeros to deal with.** y = 0 never happens: such a point would have
+  order 2, and 2 doesn't divide 1093. The point at infinity (1093·G) has no y,
+  so it is skipped. With `--count` above 1092 the pattern simply starts over.
+- **Hidden symmetry.** kG and (1093 − k)G are mirror images: same x, and y
+  values that add up to 1051. So the second half of the cycle replays the
+  first half backwards, with each y replaced by 1051 − y.
 
 The values stay between 1 and 1050, so `--ec` uses the linear scale by default.
-The result looks like a random walk of loops, which is the point: those x values
+The result looks like a random walk of loops, which is the point: those values
 are meant to look unpredictable.
 
 ![Toy elliptic curve](docs/ec.svg)
