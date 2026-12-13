@@ -181,7 +181,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// Download and parse an OEIS b-file. Blocking; the web version will need its
 /// own (async) fetch but can reuse `oeis::bfile_url` and `oeis::parse_bfile`.
 fn fetch_oeis(id: &str) -> Result<oeis::Sequence, String> {
-    fetch_oeis_with(&ureq::Agent::new_with_defaults(), id).map_err(|e| e.to_string())
+    fetch_oeis_with(&new_agent(), id).map_err(|e| e.to_string())
+}
+
+/// An HTTP agent that hands back error statuses as responses, so a 429's
+/// `Retry-After` header can be read.
+pub fn new_agent() -> ureq::Agent {
+    ureq::Agent::config_builder().http_status_as_error(false).build().new_agent()
 }
 
 /// Why a fetch failed: `NotFound` (no such sequence) is told apart so a batch
@@ -191,6 +197,9 @@ pub enum FetchError {
     NotFound(String),
     /// The sequence exists but has no terms yet (e.g. an "allocated" number).
     NoTerms(String),
+    /// OEIS answered "429 Too Many Requests". Holds its `Retry-After` wait,
+    /// when it gave one in seconds.
+    RateLimited(Option<std::time::Duration>),
     Other(String),
 }
 
@@ -199,39 +208,64 @@ impl std::fmt::Display for FetchError {
         match self {
             FetchError::NotFound(id) => write!(f, "{id} was not found on OEIS"),
             FetchError::NoTerms(id) => write!(f, "{id} has no terms yet"),
+            FetchError::RateLimited(Some(d)) => write!(
+                f,
+                "OEIS says too many requests (429); try again in {} seconds",
+                d.as_secs()
+            ),
+            FetchError::RateLimited(None) => {
+                write!(f, "OEIS says too many requests (429); try again in a minute")
+            }
             FetchError::Other(e) => f.write_str(e),
         }
     }
 }
 
-/// `fetch_oeis` with a shared HTTP agent (reuses connections across threads).
-pub fn fetch_oeis_with(agent: &ureq::Agent, id: &str) -> Result<oeis::Sequence, FetchError> {
-    let url = oeis::bfile_url(id);
-    let text = agent
-        .get(&url)
+/// GET `url` as text, sorting out 404 and 429 from other failures.
+fn get_text(agent: &ureq::Agent, url: &str, id: &str) -> Result<String, FetchError> {
+    let mut response = agent
+        .get(url)
         .header("User-Agent", "deepslope")
         .call()
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(404) => FetchError::NotFound(id.to_string()),
-            e => FetchError::Other(format!("could not fetch {id} from OEIS: {e}")),
-        })?
+        .map_err(|e| FetchError::Other(format!("could not fetch {id} from OEIS: {e}")))?;
+    match response.status().as_u16() {
+        200..=299 => {}
+        404 => return Err(FetchError::NotFound(id.to_string())),
+        429 => {
+            let wait = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(std::time::Duration::from_secs);
+            return Err(FetchError::RateLimited(wait));
+        }
+        code => return Err(FetchError::Other(format!("could not fetch {id} from OEIS: HTTP {code}"))),
+    }
+    response
         .body_mut()
         .with_config()
         .limit(64 * 1024 * 1024)
         .read_to_string()
-        .map_err(|e| FetchError::Other(format!("could not read {id} from OEIS: {e}")))?;
+        .map_err(|e| FetchError::Other(format!("could not read {id} from OEIS: {e}")))
+}
+
+/// `fetch_oeis` with a shared HTTP agent (reuses connections across threads).
+/// Use an agent from `new_agent`.
+pub fn fetch_oeis_with(agent: &ureq::Agent, id: &str) -> Result<oeis::Sequence, FetchError> {
+    let text = get_text(agent, &oeis::bfile_url(id), id)?;
     let mut seq = oeis::parse_bfile(&text).map_err(|e| match e {
         oeis::OeisError::NoTerms => FetchError::NoTerms(id.to_string()),
         e => FetchError::Other(format!("{id}: {e}")),
     })?;
     // The description is nice to have: if it can't be fetched, draw anyway.
-    seq.name = agent
-        .get(&oeis::json_url(id))
-        .header("User-Agent", "deepslope")
-        .call()
-        .ok()
-        .and_then(|mut r| r.body_mut().read_to_string().ok())
-        .and_then(|json| oeis::parse_name(&json));
+    // But a 429 here counts, so a batch run slows down instead of drawing
+    // pictures without their descriptions.
+    seq.name = match get_text(agent, &oeis::json_url(id), id) {
+        Ok(json) => oeis::parse_name(&json),
+        Err(e @ FetchError::RateLimited(_)) => return Err(e),
+        Err(_) => None,
+    };
     Ok(seq)
 }
 
@@ -468,5 +502,46 @@ impl eframe::App for Viewer {
                     painter.circle_filled(to_screen(c.center), dot, solid(c.index));
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    /// Serve one canned HTTP response on a local port; returns its URL.
+    fn serve_once(response: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        format!("http://{addr}/")
+    }
+
+    #[test]
+    fn http_429_is_rate_limited_with_retry_after() {
+        let url = serve_once(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        match get_text(&new_agent(), &url, "A000001") {
+            Err(FetchError::RateLimited(Some(d))) => assert_eq!(d.as_secs(), 7),
+            other => panic!("expected RateLimited(7s), got {other:?}"),
+        }
+        let url = serve_once("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        assert!(matches!(get_text(&new_agent(), &url, "A1"), Err(FetchError::RateLimited(None))));
+    }
+
+    #[test]
+    fn http_404_and_200() {
+        let url = serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        assert!(matches!(get_text(&new_agent(), &url, "A1"), Err(FetchError::NotFound(_))));
+        let url = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n1 5\n");
+        assert_eq!(get_text(&new_agent(), &url, "A1").unwrap(), "1 5\n");
     }
 }

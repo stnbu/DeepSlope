@@ -12,8 +12,11 @@
 //! - Network errors are retried a few times, with a growing pause, then
 //!   reported and skipped. Sequences with no terms yet (newly "allocated"
 //!   numbers) are skipped quietly and counted.
+//! - "429 Too Many Requests" from OEIS pauses every download thread (for as
+//!   long as OEIS's `Retry-After` says, or a growing wait if it doesn't say),
+//!   then spaces requests further apart; see `Pacer`.
 
-use crate::{fetch_oeis_with, FetchError};
+use crate::{fetch_oeis_with, new_agent, FetchError};
 use deepslope::{oeis, Figure, Style};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -24,6 +27,84 @@ use std::time::{Duration, Instant};
 const END_GAP: u32 = 50;
 /// Attempts per sequence before a network error is reported.
 const ATTEMPTS: u32 = 3;
+/// Attempts per sequence while OEIS keeps answering 429.
+const RATE_LIMITED_ATTEMPTS: u32 = 10;
+/// Pause after a 429 without a `Retry-After`, doubling on each 429 in a row.
+const FIRST_PAUSE: Duration = Duration::from_secs(15);
+const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+/// Gap between requests once OEIS has asked us to slow down: it starts here,
+/// doubles on each 429 (up to the max), and shrinks slowly while all is well.
+const FIRST_SPACING: Duration = Duration::from_millis(250);
+const LONGEST_SPACING: Duration = Duration::from_secs(5);
+
+/// Shared by all download threads, so a 429 slows all of them down at once.
+struct Pacer {
+    state: Mutex<PacerState>,
+}
+
+struct PacerState {
+    /// No request starts before this (set by a 429).
+    resume_at: Instant,
+    /// The earliest the next request may start (request spacing).
+    next_slot: Instant,
+    /// Minimum gap between request starts; zero until the first 429.
+    spacing: Duration,
+    /// Pause for the next 429 that has no `Retry-After`.
+    pause: Duration,
+}
+
+impl Pacer {
+    fn new() -> Self {
+        let now = Instant::now();
+        Pacer {
+            state: Mutex::new(PacerState {
+                resume_at: now,
+                next_slot: now,
+                spacing: Duration::ZERO,
+                pause: FIRST_PAUSE,
+            }),
+        }
+    }
+
+    /// Wait for this thread's turn to send a request.
+    fn wait_turn(&self) {
+        let start = {
+            let mut s = self.state.lock().expect("pacer");
+            let start = Instant::now().max(s.resume_at).max(s.next_slot);
+            s.next_slot = start + s.spacing;
+            start
+        };
+        let now = Instant::now();
+        if start > now {
+            std::thread::sleep(start - now);
+        }
+    }
+
+    /// OEIS said 429: pause everyone and space requests further apart.
+    fn rate_limited(&self, retry_after: Option<Duration>) {
+        let mut s = self.state.lock().expect("pacer");
+        let wait = retry_after.unwrap_or(s.pause);
+        let until = Instant::now() + wait;
+        if until > s.resume_at {
+            s.resume_at = until;
+            s.pause = (s.pause * 2).min(LONGEST_PAUSE);
+            s.spacing = if s.spacing.is_zero() { FIRST_SPACING } else { (s.spacing * 2).min(LONGEST_SPACING) };
+            eprintln!(
+                "OEIS says too many requests (429): pausing all downloads for {}s, \
+then one request every {:.2}s at most",
+                wait.as_secs(),
+                s.spacing.as_secs_f64()
+            );
+        }
+    }
+
+    /// A request went through: ease off the extra spacing a little.
+    fn succeeded(&self) {
+        let mut s = self.state.lock().expect("pacer");
+        s.pause = FIRST_PAUSE;
+        s.spacing = s.spacing.mul_f64(0.98);
+    }
+}
 /// Print a progress line every this many rendered files.
 const PROGRESS_EVERY: usize = 100;
 
@@ -89,7 +170,8 @@ pub fn run(range: Range, dir: &Path, count: usize, style: Style, jobs: usize) ->
         ),
     }
 
-    let agent = ureq::Agent::new_with_defaults();
+    let agent = new_agent();
+    let pacer = Arc::new(Pacer::new());
     let next = Arc::new(AtomicU32::new(range.start));
     // Highest id known to exist (fetched, or already on disk).
     let max_found = Arc::new(AtomicU32::new(range.start - 1));
@@ -102,6 +184,7 @@ pub fn run(range: Range, dir: &Path, count: usize, style: Style, jobs: usize) ->
         .map(|_| {
             let (agent, next, max_found, counts, tx) =
                 (agent.clone(), next.clone(), max_found.clone(), counts.clone(), tx.clone());
+            let pacer = pacer.clone();
             let dir = dir.to_path_buf();
             std::thread::spawn(move || loop {
                 let n = next.fetch_add(1, Ordering::SeqCst);
@@ -118,7 +201,7 @@ pub fn run(range: Range, dir: &Path, count: usize, style: Style, jobs: usize) ->
                     counts.skipped.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
-                match fetch_with_retries(&agent, &id) {
+                match fetch_with_retries(&agent, &pacer, &id) {
                     Ok(seq) => {
                         max_found.fetch_max(n, Ordering::SeqCst);
                         if tx.send((id, seq)).is_err() {
@@ -188,13 +271,22 @@ fn out_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.svg"))
 }
 
-fn fetch_with_retries(agent: &ureq::Agent, id: &str) -> Result<oeis::Sequence, FetchError> {
-    let mut attempt = 1;
+fn fetch_with_retries(agent: &ureq::Agent, pacer: &Pacer, id: &str) -> Result<oeis::Sequence, FetchError> {
+    let (mut attempt, mut limited) = (1, 1);
     loop {
+        pacer.wait_turn();
         match fetch_oeis_with(agent, id) {
+            Err(FetchError::RateLimited(wait)) if limited < RATE_LIMITED_ATTEMPTS => {
+                pacer.rate_limited(wait);
+                limited += 1;
+            }
             Err(FetchError::Other(_)) if attempt < ATTEMPTS => {
                 std::thread::sleep(Duration::from_secs(2u64.pow(attempt)));
                 attempt += 1;
+            }
+            Ok(seq) => {
+                pacer.succeeded();
+                return Ok(seq);
             }
             result => return result,
         }
@@ -218,6 +310,21 @@ fn render(dir: &Path, id: &str, seq: &oeis::Sequence, count: usize, style: Style
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pacer_pauses_everyone_then_spaces_requests() {
+        let pacer = Pacer::new();
+        let t = Instant::now();
+        pacer.wait_turn();
+        assert!(t.elapsed() < Duration::from_millis(50), "no wait before any 429");
+        pacer.rate_limited(Some(Duration::from_millis(300)));
+        let t = Instant::now();
+        pacer.wait_turn(); // waits out the pause
+        pacer.wait_turn(); // then waits one spacing gap
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(300) + FIRST_SPACING, "{took:?}");
+        assert!(took < Duration::from_millis(900), "{took:?}");
+    }
 
     #[test]
     fn ranges() {

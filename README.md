@@ -189,6 +189,12 @@ deepslope --range - --svg pictures/ --jobs 8                   # all of them
 - **Problems** are reported and skipped: network errors (after 3 tries),
   and sequences with no terms yet (newly "allocated" numbers, counted in the
   summary).
+- **"429 Too Many Requests".** When OEIS says this, every download thread
+  pauses together: for as long as OEIS's `Retry-After` header asks, or else
+  15 seconds, doubling on each 429 in a row (up to 5 minutes). Afterwards
+  requests are spaced out (from 0.25 seconds apart, doubling with each further
+  429, up to 5 seconds), and the spacing eases off slowly while requests keep
+  succeeding. A sequence is only reported as failed after 10 429s in a row.
 
 Progress is printed every 100 pictures, with a summary at the end.
 
