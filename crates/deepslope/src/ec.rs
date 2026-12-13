@@ -12,7 +12,7 @@
 //!   each y replaced by 1051 - y.
 //! - After 1092 steps we reach infinity (no y; skipped) and the cycle repeats.
 //! - y = 0 never occurs: such a point would have order 2, and 2 doesn't
-//!   divide the prime 1093. So no zeros need handling.
+//!   divide the prime 1093. So the sequence never contains a zero.
 
 /// A curve `y² = x³ + a·x + b` over the integers mod a prime `p`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,21 +78,15 @@ impl Curve {
     }
 
     /// y of `G, 2G, 3G, ...`, `count` terms. The point at infinity has no y
-    /// and is skipped, as are points with y = 0 (zeros aren't allowed).
+    /// and is skipped.
     pub fn y_sequence(&self, g: (u64, u64), count: usize) -> Vec<f64> {
         let mut out = Vec::with_capacity(count);
         let mut point: EcPoint = Some(g);
         while out.len() < count {
             if let Some((_, y)) = point {
-                if y != 0 {
-                    out.push(y as f64);
-                }
+                out.push(y as f64);
             }
             point = self.add(point, Some(g));
-            // If every point in G's cycle had y = 0 we'd never finish.
-            if point == Some(g) && out.is_empty() {
-                break;
-            }
         }
         out
     }

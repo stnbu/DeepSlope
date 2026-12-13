@@ -24,7 +24,7 @@ impl fmt::Display for OeisError {
             OeisError::BadLine { line, text } => {
                 write!(f, "b-file line {line} is not \"index value\": {text:?}")
             }
-            OeisError::NoTerms => write!(f, "the sequence has no usable (nonzero) terms"),
+            OeisError::NoTerms => write!(f, "the sequence has no usable terms"),
         }
     }
 }
@@ -55,8 +55,6 @@ pub fn json_url(id: &str) -> String {
 pub struct Sequence {
     /// The usable terms, in order.
     pub numbers: Vec<f64>,
-    /// How many zero terms were left out (zeros are not allowed).
-    pub zeros_skipped: usize,
     /// Set when the b-file had more terms that were too large for `f64`
     /// (beyond about 1.8e308); the sequence stops just before the first one.
     pub stopped_at_huge_term: bool,
@@ -66,12 +64,11 @@ pub struct Sequence {
 
 /// Parse a b-file: lines of `index value`, with `#` comments and blank lines.
 ///
-/// CHOICES: zero terms are skipped (counted in `zeros_skipped`), and the
+/// CHOICE: zeros are kept (each draws a circle and restarts the path), and the
 /// sequence is cut short at the first term too large for `f64`.
 pub fn parse_bfile(text: &str) -> Result<Sequence, OeisError> {
     let mut seq = Sequence {
         numbers: Vec::new(),
-        zeros_skipped: 0,
         stopped_at_huge_term: false,
         name: None,
     };
@@ -94,11 +91,7 @@ pub fn parse_bfile(text: &str) -> Result<Sequence, OeisError> {
             seq.stopped_at_huge_term = true;
             break;
         }
-        if n == 0.0 {
-            seq.zeros_skipped += 1;
-        } else {
-            seq.numbers.push(n);
-        }
+        seq.numbers.push(n);
     }
     if seq.numbers.is_empty() {
         return Err(OeisError::NoTerms);
@@ -154,10 +147,9 @@ mod tests {
     }
 
     #[test]
-    fn bfile_skips_comments_and_zeros() {
+    fn bfile_skips_comments_keeps_zeros() {
         let s = parse_bfile("# Fibonacci\n0 0\n1 1\n\n2 1\n3 2\n4 -3\n").unwrap();
-        assert_eq!(s.numbers, vec![1.0, 1.0, 2.0, -3.0]);
-        assert_eq!(s.zeros_skipped, 1);
+        assert_eq!(s.numbers, vec![0.0, 1.0, 1.0, 2.0, -3.0]);
         assert!(!s.stopped_at_huge_term);
     }
 
@@ -185,6 +177,6 @@ mod tests {
     #[test]
     fn bfile_rejects_junk() {
         assert!(matches!(parse_bfile("1 2\n<html>\n"), Err(OeisError::BadLine { line: 2, .. })));
-        assert_eq!(parse_bfile("0 0\n"), Err(OeisError::NoTerms));
+        assert_eq!(parse_bfile("# nothing\n"), Err(OeisError::NoTerms));
     }
 }

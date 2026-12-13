@@ -10,23 +10,26 @@
 //!   deepslope -f numbers.txt      numbers from a file (whitespace/comma separated)
 //!   echo "3 4 -2 5" | deepslope - numbers from stdin
 //!   deepslope --svg out.svg 3 4   write an SVG instead of opening a window
-//!   --scale linear|log            how to fit the picture (default: log)
 //!   --color                       colour segments from blue (first) to red (last)
-//!   --fill                        fill the triangle between neighbouring segments
+//!   --fill                        fill the triangles between neighbouring
+//!                                 segments, and the circles zeros draw
 //!
-//! In the window you can edit the input and switch the scale; it redraws.
+//! A zero in the list draws a circle and restarts the path from the origin
+//! (see `deepslope::Figure::new`).
+//!
+//! In the window you can edit the input and toggle colour and fill; it redraws.
 //! Typing `oeis <id>` fetches the sequence when you press Enter.
 //!
-//! OEIS sequences: zero terms are skipped, and the sequence stops before the
-//! first term too large for f64 (see `deepslope::oeis::parse_bfile`).
+//! OEIS sequences: the sequence stops before the first term too large for f64 (see `deepslope::oeis::parse_bfile`).
 
-use deepslope::{oeis, Point, Scale};
+use deepslope::{oeis, Figure, Point};
 use eframe::egui;
 use std::collections::HashMap;
 use std::io::Read;
 
 const USAGE: &str = "\
-Draw a 'relative slope' path from a list of nonzero numbers.
+Draw a 'relative slope' path from a list of numbers. A zero draws a circle
+and restarts the path from the origin.
 
 Usage:
   deepslope [OPTIONS] [NUMBERS...]
@@ -42,10 +45,9 @@ Input (pick one; with none, the first 1000 Fibonacci numbers are drawn):
 
 Options:
   --count N            how many terms of --oeis or --ec to draw (default 1000)
-  --scale log|linear   how to fit the picture to the window
-                       (default log; linear for --ec)
   --color              colour the path from blue (first segment) to red (last)
-  --fill               fill the triangle made by each pair of neighbouring segments
+  --fill               fill the triangle made by each pair of neighbouring segments,
+                       and the circle each zero draws
   --svg FILE           write an SVG picture instead of opening a window
   -h, --help           show this help
 ";
@@ -82,14 +84,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let file = take_option(&mut args, "-f")?;
     let oeis_id = take_option(&mut args, "--oeis")?;
     let count = take_option(&mut args, "--count")?;
-    let scale = match take_option(&mut args, "--scale")?.as_deref() {
-        // --ec values stay between 1 and 1050, so true proportions suit it.
-        None if ec => Scale::Linear,
-        None | Some("log") => Scale::LogRadial,
-        Some("linear") => Scale::Linear,
-        Some(other) => return Err(format!("unknown scale {other:?}: use linear or log").into()),
-    };
-
     if let Some(bad) = args.iter().find(|a| a.starts_with("--")) {
         return Err(format!("unknown option {bad} (try --help)").into());
     }
@@ -129,7 +123,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("{}", drawing.note);
         }
         let svg = deepslope::to_svg_styled(
-            &scale.apply(&drawing.points),
+            &drawing.figure,
             800.0,
             600.0,
             drawing.caption.as_deref(),
@@ -149,7 +143,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "DeepSlope",
         options,
-        Box::new(move |_cc| Ok(Box::new(Viewer::new(text.trim().to_string(), scale, style, cache)))),
+        Box::new(move |_cc| Ok(Box::new(Viewer::new(text.trim().to_string(), style, cache)))),
     )?;
     Ok(())
 }
@@ -182,8 +176,8 @@ fn fetch_oeis(id: &str) -> Result<oeis::Sequence, String> {
 }
 
 struct Drawing {
-    points: Vec<Point>,
-    /// Extra information for the user, e.g. skipped zeros.
+    figure: Figure,
+    /// Extra information for the user, e.g. that a sequence ran short.
     note: String,
     /// A title for the picture, e.g. an OEIS sequence's id and description.
     caption: Option<String>,
@@ -209,7 +203,7 @@ fn parse_oeis_input(text: &str) -> Option<Result<(String, usize), String>> {
     })())
 }
 
-/// Input text → polyline. `fib N`, `ec [N]` or `oeis ID [N]` means the first
+/// Input text → figure. `fib N`, `ec [N]` or `oeis ID [N]` means the first
 /// N terms of that sequence (OEIS ones must already be in `cache`); anything
 /// else is a list of numbers.
 fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
@@ -221,9 +215,6 @@ fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
         let (id, count) = parsed?;
         let seq = cache.get(&id).ok_or_else(|| format!("press Enter to fetch {id} from OEIS"))?;
         let mut parts = vec![format!("OEIS {id}")];
-        if seq.zeros_skipped > 0 {
-            parts.push(format!("{} zero terms skipped", seq.zeros_skipped));
-        }
         if seq.numbers.len() < count {
             parts.push(format!("only {} usable terms available", seq.numbers.len()));
             if seq.stopped_at_huge_term {
@@ -263,8 +254,8 @@ fn compute(text: &str, cache: &OeisCache) -> Result<Drawing, String> {
     } else {
         deepslope::parse_numbers(text).map_err(|e| e.to_string())?
     };
-    let points = deepslope::points(&numbers).map_err(|e| e.to_string())?;
-    Ok(Drawing { points, note, caption })
+    let figure = Figure::new(&numbers).map_err(|e| e.to_string())?;
+    Ok(Drawing { figure, note, caption })
 }
 
 /// Remove a value-less `flag` from `args`; true if it was there.
@@ -290,15 +281,14 @@ fn take_option(args: &mut Vec<String>, flag: &str) -> Result<Option<String>, Str
 struct Viewer {
     style: deepslope::Style,
     text: String,
-    scale: Scale,
     cache: OeisCache,
     result: Result<Drawing, String>,
 }
 
 impl Viewer {
-    fn new(text: String, scale: Scale, style: deepslope::Style, cache: OeisCache) -> Self {
+    fn new(text: String, style: deepslope::Style, cache: OeisCache) -> Self {
         let result = compute(&text, &cache);
-        Viewer { style, text, scale, cache, result }
+        Viewer { style, text, cache, result }
     }
 
     /// On Enter: fetch an OEIS sequence we don't have yet.
@@ -323,7 +313,7 @@ impl eframe::App for Viewer {
             ui.horizontal(|ui| {
                 ui.label("Numbers:");
                 let edit = egui::TextEdit::singleline(&mut self.text)
-                    .desired_width(ui.available_width() - 400.0)
+                    .desired_width(ui.available_width() - 160.0)
                     .hint_text("e.g. 3 4 -2 5, fib 1000, ec 1000 or oeis A000045");
                 let response = ui.add(edit);
                 if response.changed() {
@@ -332,9 +322,6 @@ impl eframe::App for Viewer {
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.fetch_if_needed();
                 }
-                ui.label("Scale:");
-                ui.selectable_value(&mut self.scale, Scale::LogRadial, "Log");
-                ui.selectable_value(&mut self.scale, Scale::Linear, "Linear");
                 ui.checkbox(&mut self.style.color, "Color");
                 ui.checkbox(&mut self.style.fill, "Fill");
             });
@@ -342,10 +329,16 @@ impl eframe::App for Viewer {
                 ui.add(egui::Label::new(egui::RichText::new(c).strong()).wrap());
             }
             match &self.result {
-                Ok(d) if d.note.is_empty() => {
-                    ui.label(format!("{} segments", d.points.len().saturating_sub(1)))
+                Ok(d) => {
+                    let mut status = format!("{} segments", d.figure.segments.len());
+                    if !d.figure.circles.is_empty() {
+                        status += &format!(", {} circles", d.figure.circles.len());
+                    }
+                    if !d.note.is_empty() {
+                        status += &format!(" ({})", d.note);
+                    }
+                    ui.label(status)
                 }
-                Ok(d) => ui.label(format!("{} segments ({})", d.points.len().saturating_sub(1), d.note)),
                 Err(e) => ui.colored_label(egui::Color32::RED, e),
             };
         });
@@ -355,60 +348,70 @@ impl eframe::App for Viewer {
             .show(ui, |ui| {
                 let rect = ui.max_rect();
                 let Ok(drawing) = &self.result else { return };
-                if drawing.points.is_empty() {
-                    return;
-                }
-                let pts = self.scale.apply(&drawing.points);
-                let fit = deepslope::Fit::new(&pts, rect.width() as f64, rect.height() as f64, 24.0);
+                let fig = &drawing.figure;
+                let fit = deepslope::Fit::new(
+                    &fig.extents(),
+                    rect.width() as f64,
+                    rect.height() as f64,
+                    24.0,
+                );
                 let to_screen = |p: Point| {
                     let (x, y) = fit.apply(p);
                     egui::pos2(rect.left() + x as f32, rect.top() + y as f32)
                 };
-                let line: Vec<egui::Pos2> = pts.iter().map(|&p| to_screen(p)).collect();
-                let rgb = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
-                let plain = rgb(deepslope::PLAIN_LINE);
+                let color_of = |index: usize| {
+                    if self.style.color { fig.color(index) } else { deepslope::PLAIN_LINE }
+                };
+                let solid = |index: usize| {
+                    let [r, g, b] = color_of(index);
+                    egui::Color32::from_rgb(r, g, b)
+                };
+                let alpha = (deepslope::FILL_OPACITY * 255.0).round() as u8;
+                let see_through = |index: usize| {
+                    let [r, g, b] = color_of(index);
+                    egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)
+                };
+                let radius = |r: f64| (r * fit.scale()) as f32;
                 let painter = ui.painter_at(rect);
                 if self.style.fill {
                     // One mesh for all triangles: fast even with thousands.
-                    let total = line.len().saturating_sub(2);
-                    let alpha = (deepslope::FILL_OPACITY * 255.0).round() as u8;
                     let mut mesh = egui::Mesh::default();
-                    for (i, tri) in line.windows(3).enumerate() {
-                        let [r, g, b] = if self.style.color {
-                            deepslope::color_at(i, total)
-                        } else {
-                            deepslope::PLAIN_LINE
-                        };
-                        let color = egui::Color32::from_rgba_unmultiplied(r, g, b, alpha);
+                    for t in &fig.triangles {
                         let base = mesh.vertices.len() as u32;
-                        for &p in tri {
-                            mesh.colored_vertex(p, color);
+                        for &p in &t.corners {
+                            mesh.colored_vertex(to_screen(p), see_through(t.index));
                         }
                         mesh.add_triangle(base, base + 1, base + 2);
                     }
                     painter.add(egui::Shape::mesh(mesh));
-                }
-                if self.style.color {
-                    let total = line.len().saturating_sub(1);
-                    for (i, w) in line.windows(2).enumerate() {
-                        let color = rgb(deepslope::color_at(i, total));
-                        painter.line_segment([w[0], w[1]], egui::Stroke::new(1.5, color));
-                    }
-                } else {
-                    painter.add(egui::Shape::line(line.clone(), egui::Stroke::new(1.5, plain)));
-                }
-                if line.len() <= 200 {
-                    let total = line.len() - 1;
-                    for (i, &p) in line.iter().enumerate().skip(1) {
-                        let color = if self.style.color {
-                            rgb(deepslope::color_at(i - 1, total))
-                        } else {
-                            plain
-                        };
-                        painter.circle_filled(p, 2.5, color);
+                    for c in &fig.circles {
+                        painter.circle_filled(to_screen(c.center), radius(c.radius), see_through(c.index));
                     }
                 }
-                painter.circle_filled(line[0], 5.0, rgb(deepslope::START_MARK));
+                for s in &fig.segments {
+                    painter.line_segment(
+                        [to_screen(s.from), to_screen(s.to)],
+                        egui::Stroke::new(1.5, solid(s.index)),
+                    );
+                }
+                for c in &fig.circles {
+                    painter.circle_stroke(
+                        to_screen(c.center),
+                        radius(c.radius),
+                        egui::Stroke::new(1.5, solid(c.index)),
+                    );
+                }
+                if fig.segments.len() <= 200 {
+                    for s in &fig.segments {
+                        painter.circle_filled(to_screen(s.to), 2.5, solid(s.index));
+                    }
+                }
+                let [r, g, b] = deepslope::START_MARK;
+                painter.circle_filled(
+                    to_screen(Point { x: 0.0, y: 0.0 }),
+                    5.0,
+                    egui::Color32::from_rgb(r, g, b),
+                );
             });
     }
 }
