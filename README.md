@@ -15,9 +15,8 @@ Given numbers `n0, n1, n2, …`:
 2. For each next number `ni`, treat the previous number as the **run** and
    `ni` as the **rise**. Turn by the angle of that slope, `atan(ni / n(i-1))`,
    **relative to the segment you just drew**, then draw a segment of length `ni`.
-3. A **zero** draws a circle centred where the path has got to, with radius
-   equal to the previous number (its size, if negative). Then the path goes
-   back to the origin, and the next number starts afresh along the positive
+3. A **zero** draws a small dot (6 pixels across, whatever the zoom) where the
+   path has got to. Then the path goes back to the origin, and the next number starts afresh along the positive
    x axis, just like `n0`.
 4. Repeat to the end of the list.
 
@@ -28,8 +27,8 @@ Some consequences:
 - A negative ratio turns clockwise; a positive one counter-clockwise.
 - A negative number has a negative length: its segment is drawn backwards
   (turned around 180°) from the heading.
-- A zero first in the list, or straight after another zero, has no previous
-  number to size its circle, so it draws nothing and only restarts the path.
+- A zero first in the list, or straight after another zero, is already at
+  the origin, so its dot sits on the start mark.
 - Filled triangles (`--fill`) never bridge a zero.
 
 The picture is static and drawn to true proportions, scaled to fit; there is
@@ -90,7 +89,7 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 | `--ec` | Use y values from the toy elliptic curve (see below). |
 | `--count N` | How many terms of `--oeis` or `--ec` to draw. Default 1000. |
 | `--color` | Colour the path from blue (first segment) to red (last). See below. |
-| `--fill` | Fill the triangle made by each pair of neighbouring segments, and each zero's circle. See below. |
+| `--fill` | Fill the triangle made by each pair of neighbouring segments. See below. |
 | `--svg FILE` | Write an SVG file and exit, without opening a window. |
 | `-f FILE` | Read numbers from a file. |
 | `-` | Read numbers from standard input. |
@@ -106,7 +105,7 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 
 ### Colour and triangles
 
-`--color` colours each segment (and triangle and circle) by its position in the
+`--color` colours each segment (and triangle and zero dot) by its position in the
 list. The first number is always blue and the last always red, whatever `--count` is, with the colour
 moving smoothly between them through cyan, green, yellow and orange. That makes
 early and late parts of the path easy to tell apart, even where they overlap.
@@ -120,9 +119,8 @@ share of the change. The code is `gradient` in
 `--fill` fills a triangle at every step: the start of segment n, the corner
 where segments n and n+1 meet, and the end of segment n+1. The triangles are
 see-through (30% opaque) because they overlap heavily, and the lines are drawn
-on top. Each zero's circle is filled the same way. With `--color`, each
-triangle or circle takes the colour of its position; without it, they are a
-pale blue.
+on top. With `--color`, each triangle takes the colour of its position;
+without it, they are a pale blue.
 
 ![Stern's diatomic sequence with --color --fill](docs/A002487-color-fill.svg)
 
@@ -136,7 +134,7 @@ Zeros make separate figures that all start at the origin. The digits of pi
 `--oeis` downloads the sequence's b-file, which usually has thousands of terms,
 plus its short description.
 
-- **Zeros are kept,** and draw circles and restart the path as usual. Many
+- **Zeros are kept,** and draw dots and restart the path as usual. Many
   sequences start with 0, such as Fibonacci (A000045); that first zero just
   restarts at the origin, so it changes nothing.
 - **Huge terms end the sequence.** Drawing stops before the first term larger
@@ -144,7 +142,7 @@ plus its short description.
   (A000108), for example, stop after 520 terms.
 
 The status line under the input box says when a sequence runs short, and how
-many circles were drawn.
+many zeros there were.
 
 Some sequences worth trying:
 
@@ -154,8 +152,8 @@ Some sequences worth trying:
 | A005132 | Recamán's | Wild swings |
 | A000040 | Primes | A slowly growing near-octagon |
 | A000045 | Fibonacci | A fast spiral; the last few segments fill the frame |
-| A000796 | Digits of pi | Many restarts and circles |
-| A008683 | Möbius function | Short ±1 paths and lots of circles |
+| A000796 | Digits of pi | Many restarts |
+| A008683 | Möbius function | Short ±1 paths on a grid, and lots of restarts |
 | A033999 | 1, −1, 1, −1, … | A check of the negative-number rules |
 
 ## Toy elliptic curve (`--ec`)

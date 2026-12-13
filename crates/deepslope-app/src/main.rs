@@ -12,9 +12,9 @@
 //!   deepslope --svg out.svg 3 4   write an SVG instead of opening a window
 //!   --color                       colour segments from blue (first) to red (last)
 //!   --fill                        fill the triangles between neighbouring
-//!                                 segments, and the circles zeros draw
+//!                                 segments
 //!
-//! A zero in the list draws a circle and restarts the path from the origin
+//! A zero in the list draws a small dot and restarts the path from the origin
 //! (see `deepslope::Figure::new`).
 //!
 //! In the window you can edit the input and toggle colour and fill; it redraws.
@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::io::Read;
 
 const USAGE: &str = "\
-Draw a 'relative slope' path from a list of numbers. A zero draws a circle
+Draw a 'relative slope' path from a list of numbers. A zero draws a small dot
 and restarts the path from the origin.
 
 Usage:
@@ -46,8 +46,7 @@ Input (pick one; with none, the first 1000 Fibonacci numbers are drawn):
 Options:
   --count N            how many terms of --oeis or --ec to draw (default 1000)
   --color              colour the path from blue (first segment) to red (last)
-  --fill               fill the triangle made by each pair of neighbouring segments,
-                       and the circle each zero draws
+  --fill               fill the triangle made by each pair of neighbouring segments
   --svg FILE           write an SVG picture instead of opening a window
   -h, --help           show this help
 ";
@@ -332,7 +331,7 @@ impl eframe::App for Viewer {
                 Ok(d) => {
                     let mut status = format!("{} segments", d.figure.segments.len());
                     if !d.figure.circles.is_empty() {
-                        status += &format!(", {} circles", d.figure.circles.len());
+                        status += &format!(", {} zeros", d.figure.circles.len());
                     }
                     if !d.note.is_empty() {
                         status += &format!(" ({})", d.note);
@@ -371,7 +370,6 @@ impl eframe::App for Viewer {
                     let [r, g, b] = color_of(index);
                     egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)
                 };
-                let radius = |r: f64| (r * fit.scale()) as f32;
                 let painter = ui.painter_at(rect);
                 if self.style.fill {
                     // One mesh for all triangles: fast even with thousands.
@@ -384,9 +382,6 @@ impl eframe::App for Viewer {
                         mesh.add_triangle(base, base + 1, base + 2);
                     }
                     painter.add(egui::Shape::mesh(mesh));
-                    for c in &fig.circles {
-                        painter.circle_filled(to_screen(c.center), radius(c.radius), see_through(c.index));
-                    }
                 }
                 for s in &fig.segments {
                     painter.line_segment(
@@ -394,24 +389,23 @@ impl eframe::App for Viewer {
                         egui::Stroke::new(1.5, solid(s.index)),
                     );
                 }
-                for c in &fig.circles {
-                    painter.circle_stroke(
-                        to_screen(c.center),
-                        radius(c.radius),
-                        egui::Stroke::new(1.5, solid(c.index)),
-                    );
-                }
                 if fig.segments.len() <= 200 {
+                    // Corner marks, kept smaller than zero dots.
                     for s in &fig.segments {
-                        painter.circle_filled(to_screen(s.to), 2.5, solid(s.index));
+                        painter.circle_filled(to_screen(s.to), 1.5, solid(s.index));
                     }
                 }
                 let [r, g, b] = deepslope::START_MARK;
                 painter.circle_filled(
                     to_screen(Point { x: 0.0, y: 0.0 }),
-                    5.0,
+                    4.0,
                     egui::Color32::from_rgb(r, g, b),
                 );
+                // Zero dots on top, a fixed size whatever the zoom.
+                let dot = (deepslope::ZERO_DOT_DIAMETER / 2.0) as f32;
+                for c in &fig.circles {
+                    painter.circle_filled(to_screen(c.center), dot, solid(c.index));
+                }
             });
     }
 }

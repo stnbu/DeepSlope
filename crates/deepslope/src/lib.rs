@@ -6,9 +6,9 @@
 //!   relative to the previous segment's direction. The previous number is the
 //!   "run" and the current one is the "rise", so every turn is strictly within
 //!   ±90°. A negative ratio turns clockwise.
-//! - A zero draws a circle centred where the path has got to, with radius
-//!   `|previous number|`, then sends the path back to the origin: the next
-//!   number starts afresh along +x, just like the first one. See `Figure::new`.
+//! - A zero draws a small dot (`ZERO_DOT_DIAMETER` pixels) where the path has
+//!   got to, then sends the path back to the origin: the next number starts
+//!   afresh along +x, just like the first one. See `Figure::new`.
 //! - A negative number has a negative length: its segment is drawn backwards
 //!   (rotated 180°) from the heading. The heading the next turn builds on is
 //!   not flipped. See `segment_length` and `turn` to change either rule.
@@ -107,13 +107,15 @@ pub struct Triangle {
     pub index: usize,
 }
 
-/// The circle a zero draws. `index` is the zero's place in the list.
+/// The dot a zero draws. `index` is the zero's place in the list.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Circle {
     pub center: Point,
-    pub radius: f64,
     pub index: usize,
 }
+
+/// The size of a zero's dot on screen, in pixels, whatever the zoom.
+pub const ZERO_DOT_DIAMETER: f64 = 6.0;
 
 /// Everything to draw for a list of numbers.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,12 +131,10 @@ pub struct Figure {
 impl Figure {
     /// Apply the rule to `numbers`.
     ///
-    /// Zeros: a zero draws a circle centred at the current position, with
-    /// radius `|previous number|`, and the next number starts again from the
-    /// origin along +x. When there is no previous number to size the circle
-    /// (a zero first in the list, or straight after another zero), no circle
-    /// is drawn and the zero only restarts the path. Triangles never join
-    /// segments across a zero.
+    /// Zeros: a zero draws a dot at the current position, and the next number
+    /// starts again from the origin along +x. A zero first in the list, or
+    /// straight after another zero, is already at the origin, so its dot is
+    /// drawn there. Triangles never join segments across a zero.
     pub fn new(numbers: &[f64]) -> Result<Figure, Error> {
         if numbers.is_empty() {
             return Err(Error::Empty);
@@ -155,9 +155,7 @@ impl Figure {
         let mut prev: Option<(f64, Segment)> = None;
         for (index, &n) in numbers.iter().enumerate() {
             if n == 0.0 {
-                if let Some((p, _)) = prev {
-                    fig.circles.push(Circle { center: pos, radius: p.abs(), index });
-                }
+                fig.circles.push(Circle { center: pos, index });
                 pos = origin;
                 prev = None;
                 continue;
@@ -192,10 +190,7 @@ impl Figure {
             out.push(s.from);
             out.push(s.to);
         }
-        for c in &self.circles {
-            out.push(Point { x: c.center.x - c.radius, y: c.center.y - c.radius });
-            out.push(Point { x: c.center.x + c.radius, y: c.center.y + c.radius });
-        }
+        out.extend(self.circles.iter().map(|c| c.center));
         out
     }
 }
@@ -236,7 +231,7 @@ pub struct Style {
     pub fill: bool,
 }
 
-/// How opaque filled triangles and circles are (0 to 1). They overlap a lot,
+/// How opaque filled triangles are (0 to 1). They overlap a lot,
 /// so they are see-through and the lines are drawn on top.
 pub const FILL_OPACITY: f64 = 0.3;
 /// Line colour when `Style::color` is off.
@@ -333,14 +328,6 @@ fill=\"#333\">{}</text>\n",
                 color(t.index)
             );
         }
-        for c in &fig.circles {
-            let (x, y) = screen(c.center);
-            body += &format!(
-                "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{:.2}\" fill=\"{}\"/>\n",
-                c.radius * fit.scale(),
-                color(c.index)
-            );
-        }
         body += "</g>\n";
     }
     body += "<g stroke-width=\"2\" stroke-linecap=\"round\" fill=\"none\">\n";
@@ -352,20 +339,21 @@ fill=\"#333\">{}</text>\n",
             color(s.index)
         );
     }
-    for c in &fig.circles {
-        let (x, y) = screen(c.center);
-        body += &format!(
-            "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{:.2}\" stroke=\"{}\"/>\n",
-            c.radius * fit.scale(),
-            color(c.index)
-        );
-    }
     body += "</g>\n";
     let (ox, oy) = screen(Point { x: 0.0, y: 0.0 });
     body += &format!(
         "<circle cx=\"{ox:.2}\" cy=\"{oy:.2}\" r=\"4\" fill=\"{}\"/>\n",
         hex(START_MARK)
     );
+    // Zero dots on top, so they show even over the start mark.
+    for c in &fig.circles {
+        let (x, y) = screen(c.center);
+        body += &format!(
+            "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{}\" fill=\"{}\"/>\n",
+            ZERO_DOT_DIAMETER / 2.0,
+            color(c.index)
+        );
+    }
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
 viewBox=\"0 0 {width} {height}\">\n\
@@ -483,13 +471,13 @@ mod tests {
 
     #[test]
     fn zero_draws_circle_then_restarts_from_origin() {
-        // 3, 4 then 0: circle of radius 4 at the end of the 4; then 2 starts
-        // again from the origin along +x, and 2 then 2 turns 45°.
+        // 3, 4 then 0: a dot at the end of the 4; then 2 starts again from
+        // the origin along +x, and 2 then 2 turns 45°.
         let fig = Figure::new(&[3.0, 4.0, 0.0, 2.0, 2.0]).unwrap();
         assert_eq!(fig.circles.len(), 1);
         let c = fig.circles[0];
         close(c.center, 3.0 + 4.0 * 0.6, 4.0 * 0.8);
-        assert_eq!((c.radius, c.index), (4.0, 2));
+        assert_eq!(c.index, 2);
         let after = fig.segments[2];
         close(after.from, 0.0, 0.0);
         close(after.to, 2.0, 0.0);
@@ -498,15 +486,15 @@ mod tests {
         // Triangles don't bridge the zero: one before, one after.
         assert_eq!(fig.triangles.len(), 2);
         assert_eq!(fig.triangles[1].index, 4);
-        // Negative previous number: radius is its size.
-        assert_eq!(Figure::new(&[-3.0, 0.0]).unwrap().circles[0].radius, 3.0);
     }
 
     #[test]
-    fn zero_first_or_repeated_only_restarts() {
+    fn zero_first_or_repeated_dots_the_origin() {
         let fig = Figure::new(&[0.0, 5.0, 0.0, 0.0, 1.0]).unwrap();
-        assert_eq!(fig.circles.len(), 1); // only the first zero after the 5
-        assert_eq!(fig.circles[0].radius, 5.0);
+        assert_eq!(fig.circles.len(), 3);
+        close(fig.circles[0].center, 0.0, 0.0);
+        close(fig.circles[1].center, 5.0, 0.0);
+        close(fig.circles[2].center, 0.0, 0.0);
         close(fig.segments[0].from, 0.0, 0.0);
         close(fig.segments[1].from, 0.0, 0.0);
         assert_eq!(fig.terms, 5);
@@ -575,9 +563,8 @@ mod tests {
     fn svg_draws_circles() {
         let fig = Figure::new(&[2.0, 0.0]).unwrap();
         let plain = to_svg(&fig, 100.0, 100.0);
-        assert_eq!(plain.matches("<circle").count(), 2); // zero's circle + start mark
-        let filled = to_svg_styled(&fig, 100.0, 100.0, None, Style { color: false, fill: true });
-        assert_eq!(filled.matches("<circle").count(), 3); // plus its fill
+        assert_eq!(plain.matches("<circle").count(), 2); // zero's dot + start mark
+        assert!(plain.contains(&format!("r=\"{}\"", ZERO_DOT_DIAMETER / 2.0)));
     }
 
     #[test]
