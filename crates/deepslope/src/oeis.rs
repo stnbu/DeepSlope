@@ -40,6 +40,16 @@ pub fn normalize_id(id: &str) -> Result<String, OeisError> {
     Ok(format!("A{:0>6}", digits))
 }
 
+/// The number part of a normalised id: `A000045` → 45.
+pub fn id_number(id: &str) -> u32 {
+    id[1..].parse().expect("normalised id")
+}
+
+/// The id for a number: 45 → `A000045`.
+pub fn id_from_number(n: u32) -> String {
+    format!("A{n:06}")
+}
+
 /// The b-file (up to thousands of terms) for a normalised id.
 pub fn bfile_url(id: &str) -> String {
     format!("https://oeis.org/{id}/b{}.txt", &id[1..])
@@ -144,6 +154,8 @@ mod tests {
         assert!(normalize_id("B12").is_err());
         assert!(normalize_id("A1234567").is_err());
         assert_eq!(bfile_url("A000045"), "https://oeis.org/A000045/b000045.txt");
+        assert_eq!(id_number("A000045"), 45);
+        assert_eq!(id_from_number(45), "A000045");
     }
 
     #[test]

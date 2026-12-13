@@ -78,6 +78,7 @@ deepslope -f numbers.txt           # numbers from a file
 echo "1 1 1 1 1 1 1 1" | deepslope -   # numbers from standard input
 deepslope --oeis A002487 --color --fill  # colour gradient and filled triangles
 deepslope --svg out.svg --oeis A002487  # save an SVG instead of opening a window
+deepslope --range A000001-A000100 --svg pictures/   # batch: one SVG per sequence
 deepslope --help
 ```
 
@@ -94,6 +95,8 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 | `--svg FILE` | Write an SVG file and exit, without opening a window. |
 | `-f FILE` | Read numbers from a file. |
 | `-` | Read numbers from standard input. |
+| `--range START-END` | Batch-render OEIS sequences into a directory (see below). |
+| `--jobs N` | Download threads for `--range`. Default 4. |
 
 ### The window
 
@@ -157,6 +160,42 @@ Some sequences worth trying:
 | A008683 | Möbius function | Short ±1 paths on a grid, often reset to +x |
 | A033999 | 1, −1, 1, −1, … | A check of the negative-number rules |
 
+### Batch rendering (`--range`)
+
+`--range` downloads a run of OEIS sequences and writes one SVG per sequence,
+named after its id (`A000045.svg`), into the directory given with `--svg`. The
+directory must already exist.
+
+```bash
+mkdir pictures
+deepslope --range A000001-A000100 --svg pictures/              # 100 sequences
+deepslope --range A350000- --svg pictures/ --color --fill      # from A350000 to the end
+deepslope --range - --svg pictures/ --jobs 8                   # all of them
+```
+
+- **Ranges** are inclusive. Ids can be written `A000045`, `A45` or `45`.
+  `START-` runs from START to the last sequence, and `-` means all, from
+  A000001.
+- **The end.** An open-ended run stops after 50 ids in a row past the last
+  sequence found don't exist.
+- **Other options:** `--count`, `--color` and `--fill` apply to every picture.
+- **Threads.** `--jobs` download threads (default 4) fetch sequences in
+  increasing order, and one render thread per CPU core draws and writes them.
+  Downloading is the slow part, so `--jobs` sets the speed. Please keep it
+  modest: OEIS is a free, volunteer-run service.
+- **Resuming.** Pictures already in the directory are skipped, so a stopped
+  run can just be started again. Files are written under a temporary name
+  and renamed when complete.
+- **Problems** are reported and skipped: network errors (after 3 tries),
+  and sequences with no terms yet (newly "allocated" numbers, counted in the
+  summary).
+
+Progress is printed every 100 pictures, with a summary at the end.
+
+For scale: on one test, 30 sequences took about 5 seconds with 4 download
+threads, and each picture with `--color --fill` is about 100 KB. The whole
+OEIS (about 400,000 sequences) would take many hours and around 40 GB.
+
 ## Toy elliptic curve (`--ec`)
 
 `--ec` makes its numbers the way elliptic-curve cryptography does, just with
@@ -205,6 +244,7 @@ crates/deepslope/        core library: numbers → points, scaling, SVG, OEIS, t
   src/oeis.rs            OEIS ids, URLs, b-file and description parsing
   src/ec.rs              the toy elliptic curve
 crates/deepslope-app/    the `deepslope` program: command line + window (egui)
+  src/batch.rs           --range: parallel download and rendering
 docs/                    images for this README
 ```
 

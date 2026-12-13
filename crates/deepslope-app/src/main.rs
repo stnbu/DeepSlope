@@ -22,6 +22,8 @@
 //!
 //! OEIS sequences: the sequence stops before the first term too large for f64 (see `deepslope::oeis::parse_bfile`).
 
+mod batch;
+
 use deepslope::{oeis, Figure, Point};
 use eframe::egui;
 use std::collections::HashMap;
@@ -48,6 +50,14 @@ Options:
   --color              colour the path from blue (first segment) to red (last)
   --fill               fill the triangle made by each pair of neighbouring segments
   --svg FILE           write an SVG picture instead of opening a window
+
+Batch (many OEIS sequences at once):
+  --range START-END    render OEIS sequences START..END (inclusive), e.g.
+                       A000001-A000100; START- for everything from START on;
+                       - for all of them. Needs --svg DIR (an existing
+                       directory); writes DIR/A000001.svg etc., skipping files
+                       already there. Works with --count, --color and --fill.
+  --jobs N             download threads for --range (default 4)
   -h, --help           show this help
 ";
 
@@ -83,19 +93,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let file = take_option(&mut args, "-f")?;
     let oeis_id = take_option(&mut args, "--oeis")?;
     let count = take_option(&mut args, "--count")?;
+    let range = take_option(&mut args, "--range")?;
+    let jobs = take_option(&mut args, "--jobs")?;
     if let Some(bad) = args.iter().find(|a| a.starts_with("--")) {
         return Err(format!("unknown option {bad} (try --help)").into());
     }
 
     let count = match count {
         None => DEFAULT_COUNT,
-        Some(_) if oeis_id.is_none() && !ec => {
-            return Err("--count only works with --oeis or --ec".into())
+        Some(_) if oeis_id.is_none() && !ec && range.is_none() => {
+            return Err("--count only works with --oeis, --ec or --range".into())
         }
         Some(c) => c.parse().map_err(|_| format!("--count needs a whole number, got {c:?}"))?,
     };
     if ec && oeis_id.is_some() {
         return Err("use either --ec or --oeis, not both".into());
+    }
+    if jobs.is_some() && range.is_none() {
+        return Err("--jobs only works with --range".into());
+    }
+    if let Some(range) = range {
+        if ec || oeis_id.is_some() || file.is_some() || !args.is_empty() {
+            return Err("--range can't be combined with other input".into());
+        }
+        let range = batch::parse_range(&range)?;
+        let dir = svg_out.ok_or("--range needs --svg DIR, a directory to write the pictures to")?;
+        let dir = batch::check_dir(&dir)?;
+        let jobs = match jobs {
+            None => 4,
+            Some(j) => match j.parse::<usize>() {
+                Ok(n) if n > 0 => n,
+                _ => return Err(format!("--jobs needs a whole number above 0, got {j:?}").into()),
+            },
+        };
+        return Ok(batch::run(range, &dir, count, style, jobs)?);
     }
     let mut cache = OeisCache::new();
     let text = if ec {
@@ -150,22 +181,52 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// Download and parse an OEIS b-file. Blocking; the web version will need its
 /// own (async) fetch but can reuse `oeis::bfile_url` and `oeis::parse_bfile`.
 fn fetch_oeis(id: &str) -> Result<oeis::Sequence, String> {
+    fetch_oeis_with(&ureq::Agent::new_with_defaults(), id).map_err(|e| e.to_string())
+}
+
+/// Why a fetch failed: `NotFound` (no such sequence) is told apart so a batch
+/// run can tell when it has gone past the last sequence.
+#[derive(Debug)]
+pub enum FetchError {
+    NotFound(String),
+    /// The sequence exists but has no terms yet (e.g. an "allocated" number).
+    NoTerms(String),
+    Other(String),
+}
+
+impl std::fmt::Display for FetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FetchError::NotFound(id) => write!(f, "{id} was not found on OEIS"),
+            FetchError::NoTerms(id) => write!(f, "{id} has no terms yet"),
+            FetchError::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+/// `fetch_oeis` with a shared HTTP agent (reuses connections across threads).
+pub fn fetch_oeis_with(agent: &ureq::Agent, id: &str) -> Result<oeis::Sequence, FetchError> {
     let url = oeis::bfile_url(id);
-    let text = ureq::get(&url)
+    let text = agent
+        .get(&url)
         .header("User-Agent", "deepslope")
         .call()
         .map_err(|e| match e {
-            ureq::Error::StatusCode(404) => format!("{id} was not found on OEIS"),
-            e => format!("could not fetch {id} from OEIS: {e}"),
+            ureq::Error::StatusCode(404) => FetchError::NotFound(id.to_string()),
+            e => FetchError::Other(format!("could not fetch {id} from OEIS: {e}")),
         })?
         .body_mut()
         .with_config()
         .limit(64 * 1024 * 1024)
         .read_to_string()
-        .map_err(|e| format!("could not read {id} from OEIS: {e}"))?;
-    let mut seq = oeis::parse_bfile(&text).map_err(|e| format!("{id}: {e}"))?;
+        .map_err(|e| FetchError::Other(format!("could not read {id} from OEIS: {e}")))?;
+    let mut seq = oeis::parse_bfile(&text).map_err(|e| match e {
+        oeis::OeisError::NoTerms => FetchError::NoTerms(id.to_string()),
+        e => FetchError::Other(format!("{id}: {e}")),
+    })?;
     // The description is nice to have: if it can't be fetched, draw anyway.
-    seq.name = ureq::get(&oeis::json_url(id))
+    seq.name = agent
+        .get(&oeis::json_url(id))
         .header("User-Agent", "deepslope")
         .call()
         .ok()
