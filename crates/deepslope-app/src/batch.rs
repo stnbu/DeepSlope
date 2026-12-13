@@ -1,13 +1,13 @@
-//! `--range`: download many OEIS sequences and render each to an SVG file.
+//! `--oeids`: download many OEIS sequences and render each to an SVG file.
 //!
 //! Fetching and rendering run on separate thread pools joined by a channel:
-//! `jobs` fetch threads take ids in increasing order and download them, and
+//! `jobs` fetch threads take ids in the order listed and download them, and
 //! one render thread per CPU core turns each sequence into `<dir>/A######.svg`.
 //!
 //! - Files that already exist are skipped, so an interrupted run can simply be
 //!   started again. Files are written under a temporary name and renamed, so
 //!   a half-written file never looks finished.
-//! - With an open-ended range (`-`, or `<start>-`), the run stops once
+//! - In an open-ended range (`-`, or `<start>-`), the run moves on once
 //!   `END_GAP` ids in a row past the last sequence found don't exist.
 //! - Network errors are retried a few times, with a growing pause, then
 //!   reported and skipped. Sequences with no terms yet (newly "allocated"
@@ -108,30 +108,80 @@ then one request every {:.2}s at most",
 /// Print a progress line every this many rendered files.
 const PROGRESS_EVERY: usize = 100;
 
-/// Which ids to render. `end: None` means "until the sequences run out".
+/// One item of an `--oeids` list: a single id has `start == end`, and
+/// `end: None` means "until the sequences run out".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Range {
     pub start: u32,
     pub end: Option<u32>,
 }
 
-/// Parse `<start>-<end>` (ids like `A000045`, `A45` or `45`), `<start>-` for
-/// "from start onwards", or `-` for "all, from A000001".
-pub fn parse_range(text: &str) -> Result<Range, String> {
-    let bad = || format!("--range needs <start>-<end>, e.g. A000001-A000100, or - for all; got {text:?}");
-    if text.trim() == "-" {
+/// Parse an `--oeids` list: comma-separated items, each a single id
+/// (`A000045`, `A45` or `45`), a range `<start>-<end>` (inclusive),
+/// `<start>-` for "from start to the last sequence", or `-` for all.
+/// For example `A000045,A000108,A002487-A002490`.
+pub fn parse_ids(text: &str) -> Result<Vec<Range>, String> {
+    let items: Vec<&str> = text.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+    if items.is_empty() {
+        return Err("--oeids needs ids, e.g. A000045,A000108,A002487-A002490, or - for all".into());
+    }
+    items.into_iter().map(parse_item).collect()
+}
+
+fn parse_item(item: &str) -> Result<Range, String> {
+    if item == "-" {
         return Ok(Range { start: 1, end: None });
     }
-    let (a, b) = text.split_once('-').ok_or_else(bad)?;
     let number = |s: &str| -> Result<u32, String> {
-        oeis::normalize_id(s).map(|id| oeis::id_number(&id)).map_err(|e| e.to_string())
+        oeis::normalize_id(s)
+            .map(|id| oeis::id_number(&id).max(1))
+            .map_err(|e| format!("--oeids: {e}"))
     };
-    let start = number(a)?.max(1);
+    let Some((a, b)) = item.split_once('-') else {
+        let n = number(item)?;
+        return Ok(Range { start: n, end: Some(n) });
+    };
+    let start = number(a)?;
     let end = if b.trim().is_empty() { None } else { Some(number(b)?) };
     if end.is_some_and(|e| e < start) {
-        return Err(format!("--range {text:?} ends before it starts"));
+        return Err(format!("--oeids: {item:?} ends before it starts"));
     }
     Ok(Range { start, end })
+}
+
+/// Hands out ids to the download threads, item by item in the order given.
+struct Cursor {
+    ranges: Vec<Range>,
+    item: usize,
+    /// Next id within the current item; 0 = not started it yet.
+    next: u32,
+}
+
+impl Cursor {
+    /// The next id to fetch, or `None` when the list is done. `max_found`
+    /// (highest id known to exist) decides where an open-ended item ends.
+    fn next_id(&mut self, max_found: &AtomicU32) -> Option<u32> {
+        loop {
+            let r = *self.ranges.get(self.item)?;
+            if self.next < r.start {
+                self.next = r.start;
+                max_found.fetch_max(r.start - 1, Ordering::SeqCst);
+            }
+            let n = self.next;
+            let done = n > 999_999
+                || match r.end {
+                    Some(end) => n > end,
+                    None => n > max_found.load(Ordering::SeqCst) + END_GAP,
+                };
+            if done {
+                self.item += 1;
+                self.next = 0;
+                continue;
+            }
+            self.next += 1;
+            return Some(n);
+        }
+    }
 }
 
 /// Check that `--svg` names an existing directory.
@@ -139,7 +189,7 @@ pub fn check_dir(path: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(path);
     match std::fs::metadata(&p) {
         Ok(m) if m.is_dir() => Ok(p),
-        Ok(_) => Err(format!("--svg {path:?} is not a directory (with --range it must be one)")),
+        Ok(_) => Err(format!("--svg {path:?} is not a directory (with --oeids it must be one)")),
         Err(_) => Err(format!("--svg directory {path:?} does not exist")),
     }
 }
@@ -154,27 +204,20 @@ struct Counts {
 }
 
 /// Run the batch. Returns an error only if nothing could be started.
-pub fn run(range: Range, dir: &Path, count: usize, style: Style, jobs: usize) -> Result<(), String> {
+pub fn run(ranges: Vec<Range>, dir: &Path, count: usize, style: Style, jobs: usize) -> Result<(), String> {
     let started = Instant::now();
     let renderers = std::thread::available_parallelism().map_or(2, |n| n.get());
-    match range.end {
-        Some(end) => eprintln!(
-            "rendering A{:06}..A{end:06} into {} ({jobs} download threads, {renderers} render threads)",
-            range.start,
-            dir.display()
-        ),
-        None => eprintln!(
-            "rendering from A{:06} until the sequences run out, into {} ({jobs} download threads, {renderers} render threads)",
-            range.start,
-            dir.display()
-        ),
-    }
+    eprintln!(
+        "rendering {} into {} ({jobs} download threads, {renderers} render threads)",
+        describe(&ranges),
+        dir.display()
+    );
 
     let agent = new_agent();
     let pacer = Arc::new(Pacer::new());
-    let next = Arc::new(AtomicU32::new(range.start));
+    let cursor = Arc::new(Mutex::new(Cursor { ranges, item: 0, next: 0 }));
     // Highest id known to exist (fetched, or already on disk).
-    let max_found = Arc::new(AtomicU32::new(range.start - 1));
+    let max_found = Arc::new(AtomicU32::new(0));
     let counts = Arc::new(Counts::default());
     // Bounded, so downloads can't run far ahead of rendering.
     let (tx, rx) = mpsc::sync_channel::<(String, oeis::Sequence)>(jobs * 4);
@@ -182,19 +225,13 @@ pub fn run(range: Range, dir: &Path, count: usize, style: Style, jobs: usize) ->
 
     let fetchers: Vec<_> = (0..jobs)
         .map(|_| {
-            let (agent, next, max_found, counts, tx) =
-                (agent.clone(), next.clone(), max_found.clone(), counts.clone(), tx.clone());
+            let (agent, cursor, max_found, counts, tx) =
+                (agent.clone(), cursor.clone(), max_found.clone(), counts.clone(), tx.clone());
             let pacer = pacer.clone();
             let dir = dir.to_path_buf();
             std::thread::spawn(move || loop {
-                let n = next.fetch_add(1, Ordering::SeqCst);
-                let past_end = match range.end {
-                    Some(end) => n > end,
-                    None => n > max_found.load(Ordering::SeqCst) + END_GAP,
-                };
-                if past_end || n > 999_999 {
-                    break;
-                }
+                let next = cursor.lock().expect("cursor").next_id(&max_found);
+                let Some(n) = next else { break };
                 let id = oeis::id_from_number(n);
                 if out_path(&dir, &id).exists() {
                     max_found.fetch_max(n, Ordering::SeqCst);
@@ -267,6 +304,23 @@ pub fn run(range: Range, dir: &Path, count: usize, style: Style, jobs: usize) ->
     Ok(())
 }
 
+/// "A000045, A000108-A000110 and A400000 onwards" for the start-up line.
+fn describe(ranges: &[Range]) -> String {
+    let parts: Vec<String> = ranges
+        .iter()
+        .map(|r| match r.end {
+            Some(e) if e == r.start => format!("A{e:06}"),
+            Some(e) => format!("A{:06}-A{e:06}", r.start),
+            None if r.start == 1 => "all sequences".to_string(),
+            None => format!("A{:06} onwards", r.start),
+        })
+        .collect();
+    match parts.len() {
+        0..=6 => parts.join(", "),
+        n => format!("{} … ({n} items)", parts[..5].join(", ")),
+    }
+}
+
 fn out_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.svg"))
 }
@@ -327,14 +381,45 @@ mod tests {
     }
 
     #[test]
-    fn ranges() {
-        assert_eq!(parse_range("A000001-A000100").unwrap(), Range { start: 1, end: Some(100) });
-        assert_eq!(parse_range("45-A50").unwrap(), Range { start: 45, end: Some(50) });
-        assert_eq!(parse_range("-").unwrap(), Range { start: 1, end: None });
-        assert_eq!(parse_range("A300000-").unwrap(), Range { start: 300000, end: None });
-        assert_eq!(parse_range("0-3").unwrap(), Range { start: 1, end: Some(3) });
-        assert!(parse_range("10-5").is_err());
-        assert!(parse_range("A45").is_err());
-        assert!(parse_range("x-y").is_err());
+    fn id_lists() {
+        let r = |start, end| Range { start, end };
+        assert_eq!(parse_ids("A000001-A000100").unwrap(), [r(1, Some(100))]);
+        assert_eq!(parse_ids("45-A50").unwrap(), [r(45, Some(50))]);
+        assert_eq!(parse_ids("-").unwrap(), [r(1, None)]);
+        assert_eq!(parse_ids("A300000-").unwrap(), [r(300000, None)]);
+        assert_eq!(parse_ids("A45").unwrap(), [r(45, Some(45))]);
+        assert_eq!(
+            parse_ids("A1, 3,a7-A9,").unwrap(),
+            [r(1, Some(1)), r(3, Some(3)), r(7, Some(9))]
+        );
+        assert!(parse_ids("10-5").is_err());
+        assert!(parse_ids("x-y").is_err());
+        assert!(parse_ids(" , ").is_err());
+        assert!(parse_ids("1,B2").is_err());
+    }
+
+    #[test]
+    fn cursor_walks_items_in_order() {
+        let ranges = parse_ids("7,3-4,A1").unwrap();
+        let mut c = Cursor { ranges, item: 0, next: 0 };
+        let found = AtomicU32::new(0);
+        let ids: Vec<u32> = std::iter::from_fn(|| c.next_id(&found)).collect();
+        assert_eq!(ids, [7, 3, 4, 1]);
+    }
+
+    #[test]
+    fn cursor_open_range_stops_past_last_found() {
+        let mut c = Cursor { ranges: parse_ids("10-,2").unwrap(), item: 0, next: 0 };
+        let found = AtomicU32::new(0);
+        let mut ids = Vec::new();
+        while let Some(n) = c.next_id(&found) {
+            if n <= 12 {
+                found.fetch_max(n, Ordering::SeqCst); // pretend 10..=12 exist
+            }
+            ids.push(n);
+        }
+        // 10..=12, then END_GAP misses, then the next item.
+        assert_eq!(ids.len(), 3 + END_GAP as usize + 1);
+        assert_eq!(*ids.last().unwrap(), 2);
     }
 }

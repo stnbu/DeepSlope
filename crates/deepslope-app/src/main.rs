@@ -52,12 +52,13 @@ Options:
   --svg FILE           write an SVG picture instead of opening a window
 
 Batch (many OEIS sequences at once):
-  --range START-END    render OEIS sequences START..END (inclusive), e.g.
-                       A000001-A000100; START- for everything from START on;
-                       - for all of them. Needs --svg DIR (an existing
-                       directory); writes DIR/A000001.svg etc., skipping files
-                       already there. Works with --count, --color and --fill.
-  --jobs N             download threads for --range (default 4)
+  --oeids LIST         render OEIS sequences: a comma-separated list of ids
+                       and inclusive ranges, e.g. A000045,A000108,A2487-A2490.
+                       START- means from START to the last sequence; - means
+                       all of them. Needs --svg DIR (an existing directory);
+                       writes DIR/A000045.svg etc., skipping files already
+                       there. Works with --count, --color and --fill.
+  --jobs N             download threads for --oeids (default 4)
   -h, --help           show this help
 ";
 
@@ -93,7 +94,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let file = take_option(&mut args, "-f")?;
     let oeis_id = take_option(&mut args, "--oeis")?;
     let count = take_option(&mut args, "--count")?;
-    let range = take_option(&mut args, "--range")?;
+    let oeids = take_option(&mut args, "--oeids")?;
     let jobs = take_option(&mut args, "--jobs")?;
     if let Some(bad) = args.iter().find(|a| a.starts_with("--")) {
         return Err(format!("unknown option {bad} (try --help)").into());
@@ -101,23 +102,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let count = match count {
         None => DEFAULT_COUNT,
-        Some(_) if oeis_id.is_none() && !ec && range.is_none() => {
-            return Err("--count only works with --oeis, --ec or --range".into())
+        Some(_) if oeis_id.is_none() && !ec && oeids.is_none() => {
+            return Err("--count only works with --oeis, --oeids or --ec".into())
         }
         Some(c) => c.parse().map_err(|_| format!("--count needs a whole number, got {c:?}"))?,
     };
     if ec && oeis_id.is_some() {
         return Err("use either --ec or --oeis, not both".into());
     }
-    if jobs.is_some() && range.is_none() {
-        return Err("--jobs only works with --range".into());
+    if jobs.is_some() && oeids.is_none() {
+        return Err("--jobs only works with --oeids".into());
     }
-    if let Some(range) = range {
+    if let Some(oeids) = oeids {
         if ec || oeis_id.is_some() || file.is_some() || !args.is_empty() {
-            return Err("--range can't be combined with other input".into());
+            return Err("--oeids can't be combined with other input".into());
         }
-        let range = batch::parse_range(&range)?;
-        let dir = svg_out.ok_or("--range needs --svg DIR, a directory to write the pictures to")?;
+        let ranges = batch::parse_ids(&oeids)?;
+        let dir = svg_out.ok_or("--oeids needs --svg DIR, a directory to write the pictures to")?;
         let dir = batch::check_dir(&dir)?;
         let jobs = match jobs {
             None => 4,
@@ -126,7 +127,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 _ => return Err(format!("--jobs needs a whole number above 0, got {j:?}").into()),
             },
         };
-        return Ok(batch::run(range, &dir, count, style, jobs)?);
+        return Ok(batch::run(ranges, &dir, count, style, jobs)?);
     }
     let mut cache = OeisCache::new();
     let text = if ec {

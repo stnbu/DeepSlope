@@ -78,7 +78,7 @@ deepslope -f numbers.txt           # numbers from a file
 echo "1 1 1 1 1 1 1 1" | deepslope -   # numbers from standard input
 deepslope --oeis A002487 --color --fill  # colour gradient and filled triangles
 deepslope --svg out.svg --oeis A002487  # save an SVG instead of opening a window
-deepslope --range A000001-A000100 --svg pictures/   # batch: one SVG per sequence
+deepslope --oeids A45,A108,A2487-A2490 --svg pictures/   # batch: one SVG per sequence
 deepslope --help
 ```
 
@@ -95,8 +95,8 @@ With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis 
 | `--svg FILE` | Write an SVG file and exit, without opening a window. |
 | `-f FILE` | Read numbers from a file. |
 | `-` | Read numbers from standard input. |
-| `--range START-END` | Batch-render OEIS sequences into a directory (see below). |
-| `--jobs N` | Download threads for `--range`. Default 4. |
+| `--oeids LIST` | Batch-render a list of OEIS sequences into a directory (see below). |
+| `--jobs N` | Download threads for `--oeids`. Default 4. |
 
 ### The window
 
@@ -160,27 +160,29 @@ Some sequences worth trying:
 | A008683 | Möbius function | Short ±1 paths on a grid, often reset to +x |
 | A033999 | 1, −1, 1, −1, … | A check of the negative-number rules |
 
-### Batch rendering (`--range`)
+### Batch rendering (`--oeids`)
 
-`--range` downloads a run of OEIS sequences and writes one SVG per sequence,
+`--oeids` downloads a list of OEIS sequences and writes one SVG per sequence,
 named after its id (`A000045.svg`), into the directory given with `--svg`. The
 directory must already exist.
 
 ```bash
 mkdir pictures
-deepslope --range A000001-A000100 --svg pictures/              # 100 sequences
-deepslope --range A350000- --svg pictures/ --color --fill      # from A350000 to the end
-deepslope --range - --svg pictures/ --jobs 8                   # all of them
+deepslope --oeids A000045,A000108,A002487 --svg pictures/      # three sequences
+deepslope --oeids A1-A100,A2487,A5132-A5140 --svg pictures/    # ids and ranges mixed
+deepslope --oeids A350000- --svg pictures/ --color --fill      # from A350000 to the end
+deepslope --oeids - --svg pictures/ --jobs 8                   # all of them
 ```
 
-- **Ranges** are inclusive. Ids can be written `A000045`, `A45` or `45`.
-  `START-` runs from START to the last sequence, and `-` means all, from
-  A000001.
-- **The end.** An open-ended run stops after 50 ids in a row past the last
-  sequence found don't exist.
+- **The list** is comma-separated. Each item is one id, an inclusive range
+  `START-END`, `START-` (from START to the last sequence), or `-` (all, from
+  A000001). Ids can be written `A000045`, `A45` or `45`. Items are worked
+  through in the order given.
+- **The end.** An open-ended item stops after 50 ids in a row past the last
+  sequence found don't exist, and the run moves on to the next item.
 - **Other options:** `--count`, `--color` and `--fill` apply to every picture.
 - **Threads.** `--jobs` download threads (default 4) fetch sequences in
-  increasing order, and one render thread per CPU core draws and writes them.
+  list order, and one render thread per CPU core draws and writes them.
   Downloading is the slow part, so `--jobs` sets the speed. Please keep it
   modest: OEIS is a free, volunteer-run service.
 - **Resuming.** Pictures already in the directory are skipped, so a stopped
@@ -250,7 +252,7 @@ crates/deepslope/        core library: numbers → points, scaling, SVG, OEIS, t
   src/oeis.rs            OEIS ids, URLs, b-file and description parsing
   src/ec.rs              the toy elliptic curve
 crates/deepslope-app/    the `deepslope` program: command line + window (egui)
-  src/batch.rs           --range: parallel download and rendering
+  src/batch.rs           --oeids: parallel download and rendering
 docs/                    images for this README
 ```
 
