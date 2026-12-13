@@ -16,8 +16,9 @@ Given numbers `n0, n1, n2, …`:
    `ni` as the **rise**. Turn by the angle of that slope, `atan(ni / n(i-1))`,
    **relative to the segment you just drew**, then draw a segment of length `ni`.
 3. A **zero** draws a small dot (6 pixels across, whatever the zoom) where the
-   path has got to. Then the path goes back to the origin, and the next number starts afresh along the positive
-   x axis, just like `n0`.
+   path has got to. The next number then starts from that same point,
+   heading along the positive x axis as if it were `n0`: its turn ignores
+   the segment before the zero.
 4. Repeat to the end of the list.
 
 Some consequences:
@@ -27,8 +28,8 @@ Some consequences:
 - A negative ratio turns clockwise; a positive one counter-clockwise.
 - A negative number has a negative length: its segment is drawn backwards
   (turned around 180°) from the heading.
-- A zero first in the list, or straight after another zero, is already at
-  the origin, so its dot sits on the start mark.
+- A zero first in the list puts its dot on the start mark. A zero straight
+  after another zero dots the same spot again.
 - Filled triangles (`--fill`) never bridge a zero.
 
 The picture is static and drawn to true proportions, scaled to fit; there is
@@ -124,8 +125,8 @@ without it, they are a pale blue.
 
 ![Stern's diatomic sequence with --color --fill](docs/A002487-color-fill.svg)
 
-Zeros make separate figures that all start at the origin. The digits of pi
-(A000796) have plenty:
+Each zero straightens the path out along +x and starts a new figure where
+the last one ended. The digits of pi (A000796) have plenty of zeros:
 
 ![Digits of pi with --color --fill](docs/A000796-zeros.svg)
 
@@ -134,9 +135,9 @@ Zeros make separate figures that all start at the origin. The digits of pi
 `--oeis` downloads the sequence's b-file, which usually has thousands of terms,
 plus its short description.
 
-- **Zeros are kept,** and draw dots and restart the path as usual. Many
-  sequences start with 0, such as Fibonacci (A000045); that first zero just
-  restarts at the origin, so it changes nothing.
+- **Zeros are kept,** and draw dots as usual. Many sequences start with 0,
+  such as Fibonacci (A000045); that first zero only puts a dot on the start
+  mark.
 - **Huge terms end the sequence.** Drawing stops before the first term larger
   than about 10³⁰⁸ (the limit of a 64-bit float). The Catalan numbers
   (A000108), for example, stop after 520 terms.
@@ -152,8 +153,8 @@ Some sequences worth trying:
 | A005132 | Recamán's | Wild swings |
 | A000040 | Primes | A slowly growing near-octagon |
 | A000045 | Fibonacci | A fast spiral; the last few segments fill the frame |
-| A000796 | Digits of pi | Many restarts |
-| A008683 | Möbius function | Short ±1 paths on a grid, and lots of restarts |
+| A000796 | Digits of pi | Many fresh starts along +x |
+| A008683 | Möbius function | Short ±1 paths on a grid, often reset to +x |
 | A033999 | 1, −1, 1, −1, … | A check of the negative-number rules |
 
 ## Toy elliptic curve (`--ec`)

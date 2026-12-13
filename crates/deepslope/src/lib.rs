@@ -7,8 +7,8 @@
 //!   "run" and the current one is the "rise", so every turn is strictly within
 //!   ±90°. A negative ratio turns clockwise.
 //! - A zero draws a small dot (`ZERO_DOT_DIAMETER` pixels) where the path has
-//!   got to, then sends the path back to the origin: the next number starts
-//!   afresh along +x, just like the first one. See `Figure::new`.
+//!   got to. The next number then starts from that same point, heading along
+//!   +x, as if it were the first number. See `Figure::new`.
 //! - A negative number has a negative length: its segment is drawn backwards
 //!   (rotated 180°) from the heading. The heading the next turn builds on is
 //!   not flipped. See `segment_length` and `turn` to change either rule.
@@ -132,9 +132,10 @@ impl Figure {
     /// Apply the rule to `numbers`.
     ///
     /// Zeros: a zero draws a dot at the current position, and the next number
-    /// starts again from the origin along +x. A zero first in the list, or
-    /// straight after another zero, is already at the origin, so its dot is
-    /// drawn there. Triangles never join segments across a zero.
+    /// starts from that same position heading along +x (its turn isn't
+    /// measured from the segment before the zero). A zero straight after
+    /// another zero dots the same spot again. Triangles never join segments
+    /// across a zero.
     pub fn new(numbers: &[f64]) -> Result<Figure, Error> {
         if numbers.is_empty() {
             return Err(Error::Empty);
@@ -151,12 +152,12 @@ impl Figure {
         };
         let mut pos = origin;
         let mut heading = 0.0_f64;
-        // The previous number and segment since the last restart, if any.
+        // The previous number and segment since the last zero, if any.
         let mut prev: Option<(f64, Segment)> = None;
         for (index, &n) in numbers.iter().enumerate() {
             if n == 0.0 {
                 fig.circles.push(Circle { center: pos, index });
-                pos = origin;
+                // Stay where we are; the next number starts a fresh heading.
                 prev = None;
                 continue;
             }
@@ -196,7 +197,7 @@ impl Figure {
 }
 
 /// The first `count` Fibonacci numbers, starting `1, 1, 2, 3, ...`
-/// (OEIS A000045 starts with a 0, which here would only restart the path).
+/// (OEIS A000045 starts with a 0, which here would only add a dot at the start).
 /// `f64` holds them exactly up to about term 78 and approximately up to term
 /// 1476, after which they overflow to infinity.
 pub fn fibonacci(count: usize) -> Vec<f64> {
@@ -470,17 +471,17 @@ mod tests {
     }
 
     #[test]
-    fn zero_draws_circle_then_restarts_from_origin() {
-        // 3, 4 then 0: a dot at the end of the 4; then 2 starts again from
-        // the origin along +x, and 2 then 2 turns 45°.
+    fn zero_draws_dot_then_continues_along_x() {
+        // 3, 4 then 0: a dot at the end of the 4; then 2 starts from that
+        // same point along +x, and 2 then 2 turns 45°.
         let fig = Figure::new(&[3.0, 4.0, 0.0, 2.0, 2.0]).unwrap();
         assert_eq!(fig.circles.len(), 1);
         let c = fig.circles[0];
         close(c.center, 3.0 + 4.0 * 0.6, 4.0 * 0.8);
         assert_eq!(c.index, 2);
         let after = fig.segments[2];
-        close(after.from, 0.0, 0.0);
-        close(after.to, 2.0, 0.0);
+        close(after.from, c.center.x, c.center.y);
+        close(after.to, c.center.x + 2.0, c.center.y);
         assert_eq!(after.index, 3);
         assert!((heading(&fig.segments[3]) - FRAC_PI_4).abs() < 1e-12);
         // Triangles don't bridge the zero: one before, one after.
@@ -489,14 +490,15 @@ mod tests {
     }
 
     #[test]
-    fn zero_first_or_repeated_dots_the_origin() {
+    fn zero_first_or_repeated() {
         let fig = Figure::new(&[0.0, 5.0, 0.0, 0.0, 1.0]).unwrap();
         assert_eq!(fig.circles.len(), 3);
-        close(fig.circles[0].center, 0.0, 0.0);
+        close(fig.circles[0].center, 0.0, 0.0); // first: at the origin
         close(fig.circles[1].center, 5.0, 0.0);
-        close(fig.circles[2].center, 0.0, 0.0);
+        close(fig.circles[2].center, 5.0, 0.0); // repeated: same spot
         close(fig.segments[0].from, 0.0, 0.0);
-        close(fig.segments[1].from, 0.0, 0.0);
+        close(fig.segments[1].from, 5.0, 0.0);
+        close(fig.segments[1].to, 6.0, 0.0);
         assert_eq!(fig.terms, 5);
         // All zeros: nothing to draw, but not an error.
         assert!(Figure::new(&[0.0, 0.0]).unwrap().segments.is_empty());

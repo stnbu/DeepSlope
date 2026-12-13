@@ -14,8 +14,8 @@
 //!   --fill                        fill the triangles between neighbouring
 //!                                 segments
 //!
-//! A zero in the list draws a small dot and restarts the path from the origin
-//! (see `deepslope::Figure::new`).
+//! A zero in the list draws a small dot, and the next number heads along +x
+//! from there (see `deepslope::Figure::new`).
 //!
 //! In the window you can edit the input and toggle colour and fill; it redraws.
 //! Typing `oeis <id>` fetches the sequence when you press Enter.
@@ -28,8 +28,8 @@ use std::collections::HashMap;
 use std::io::Read;
 
 const USAGE: &str = "\
-Draw a 'relative slope' path from a list of numbers. A zero draws a small dot
-and restarts the path from the origin.
+Draw a 'relative slope' path from a list of numbers. A zero draws a small dot,
+and the next number heads along +x from there.
 
 Usage:
   deepslope [OPTIONS] [NUMBERS...]

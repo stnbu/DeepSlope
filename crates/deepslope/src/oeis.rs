@@ -64,7 +64,7 @@ pub struct Sequence {
 
 /// Parse a b-file: lines of `index value`, with `#` comments and blank lines.
 ///
-/// CHOICE: zeros are kept (each draws a circle and restarts the path), and the
+/// CHOICE: zeros are kept (each draws a dot and resets the heading to +x), and the
 /// sequence is cut short at the first term too large for `f64`.
 pub fn parse_bfile(text: &str) -> Result<Sequence, OeisError> {
     let mut seq = Sequence {
