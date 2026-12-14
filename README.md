@@ -71,32 +71,32 @@ cargo install --path crates/deepslope-app
 deepslope                          # first 1000 Fibonacci numbers (works offline)
 deepslope 3 4 -2 5 1 -1 2          # your own numbers
 deepslope fib 30                   # the first 30 Fibonacci numbers
-deepslope --oeis A005132           # a sequence from the OEIS (first 1000 terms)
-deepslope --oeis 40 --count 5000   # the first 5000 primes
+deepslope --oeisid A005132           # a sequence from the OEIS (first 1000 terms)
+deepslope --oeisid 40 --count 5000   # the first 5000 primes
 deepslope --ec                     # y values from a toy elliptic curve
 deepslope -f numbers.txt           # numbers from a file
 echo "1 1 1 1 1 1 1 1" | deepslope -   # numbers from standard input
-deepslope --oeis A002487 --color --fill  # colour gradient and filled triangles
-deepslope --svg out.svg --oeis A002487  # save an SVG instead of opening a window
-deepslope --oeids A45,A108,A2487-A2490 --svg pictures/   # batch: one SVG per sequence
+deepslope --oeisid A002487 --color --fill  # colour gradient and filled triangles
+deepslope --svg out.svg --oeisid A002487  # save an SVG instead of opening a window
+deepslope --oeisids A45,A108,A2487-A2490 --svg pictures/   # batch: one SVG per sequence
 deepslope --help
 ```
 
 Numbers can be separated by spaces, commas or newlines, and may be decimals.
-With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeis A000045`.
+With `cargo run`, put `--` before the arguments: `cargo run --release -- --oeisid A000045`.
 
 | Option | Meaning |
 | --- | --- |
-| `--oeis ID` | Fetch a sequence from [oeis.org](https://oeis.org). Accepts `A000045`, `A45` or `45`. |
+| `--oeisid ID` | Fetch a sequence from [oeis.org](https://oeis.org). Accepts `A000045`, `A45` or `45`. |
 | `--ec` | Use y values from the toy elliptic curve (see below). |
-| `--count N` | How many terms of `--oeis` or `--ec` to draw. Default 1000. |
+| `--count N` | How many terms of `--oeisid` or `--ec` to draw. Default 1000. |
 | `--color` | Colour the path from blue (first segment) to red (last). See below. |
 | `--fill` | Fill the triangle made by each pair of neighbouring segments. See below. |
 | `--svg FILE` | Write an SVG file and exit, without opening a window. |
 | `-f FILE` | Read numbers from a file. |
 | `-` | Read numbers from standard input. |
-| `--oeids LIST` | Batch-render a list of OEIS sequences into a directory (see below). |
-| `--jobs N` | Download threads for `--oeids`. Default 4. |
+| `--oeisids LIST` | Batch-render a list of OEIS sequences into a directory (see below). |
+| `--jobs N` | Download threads for `--oeisids`. Default 4. |
 
 ### The window
 
@@ -135,7 +135,7 @@ the last one ended. The digits of pi (A000796) have plenty of zeros:
 
 ## OEIS sequences
 
-`--oeis` downloads the sequence's b-file, which usually has thousands of terms,
+`--oeisid` downloads the sequence's b-file, which usually has thousands of terms,
 plus its short description.
 
 - **Zeros are kept,** and draw dots as usual. Many sequences start with 0,
@@ -160,18 +160,18 @@ Some sequences worth trying:
 | A008683 | Möbius function | Short ±1 paths on a grid, often reset to +x |
 | A033999 | 1, −1, 1, −1, … | A check of the negative-number rules |
 
-### Batch rendering (`--oeids`)
+### Batch rendering (`--oeisids`)
 
-`--oeids` downloads a list of OEIS sequences and writes one SVG per sequence,
+`--oeisids` downloads a list of OEIS sequences and writes one SVG per sequence,
 named after its id (`A000045.svg`), into the directory given with `--svg`. The
 directory must already exist.
 
 ```bash
 mkdir pictures
-deepslope --oeids A000045,A000108,A002487 --svg pictures/      # three sequences
-deepslope --oeids A1-A100,A2487,A5132-A5140 --svg pictures/    # ids and ranges mixed
-deepslope --oeids A350000- --svg pictures/ --color --fill      # from A350000 to the end
-deepslope --oeids - --svg pictures/ --jobs 8                   # all of them
+deepslope --oeisids A000045,A000108,A002487 --svg pictures/      # three sequences
+deepslope --oeisids A1-A100,A2487,A5132-A5140 --svg pictures/    # ids and ranges mixed
+deepslope --oeisids A350000- --svg pictures/ --color --fill      # from A350000 to the end
+deepslope --oeisids - --svg pictures/ --jobs 8                   # all of them
 ```
 
 - **The list** is comma-separated. Each item is one id, an inclusive range
@@ -252,7 +252,7 @@ crates/deepslope/        core library: numbers → points, scaling, SVG, OEIS, t
   src/oeis.rs            OEIS ids, URLs, b-file and description parsing
   src/ec.rs              the toy elliptic curve
 crates/deepslope-app/    the `deepslope` program: command line + window (egui)
-  src/batch.rs           --oeids: parallel download and rendering
+  src/batch.rs           --oeisids: parallel download and rendering
 docs/                    images for this README
 ```
 

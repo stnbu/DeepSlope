@@ -3,8 +3,8 @@
 //! Usage:
 //!   deepslope                     the default demo: first 1000 Fibonacci numbers
 //!   deepslope 3 4 -2 5            numbers as arguments
-//!   deepslope --oeis A000045      a sequence fetched from oeis.org (its b-file)
-//!   --count 50                    how many terms of --oeis / --ec (default 1000)
+//!   deepslope --oeisid A000045    a sequence fetched from oeis.org (its b-file)
+//!   --count 50                    how many terms of --oeisid / --ec (default 1000)
 //!   deepslope fib 50              the first 50 Fibonacci numbers (built in, offline)
 //!   deepslope --ec                y of G, 2G, 3G, ... on a toy elliptic curve
 //!   deepslope -f numbers.txt      numbers from a file (whitespace/comma separated)
@@ -39,26 +39,26 @@ Usage:
 Input (pick one; with none, the first 1000 Fibonacci numbers are drawn):
   NUMBERS...           numbers as arguments, e.g. 3 4 -2 5
   fib N                the first N Fibonacci numbers (built in, works offline)
-  --oeis ID            a sequence from oeis.org, e.g. A000045, A45 or 45
+  --oeisid ID          a sequence from oeis.org, e.g. A000045, A45 or 45
   --ec                 y of G, 2G, 3G, ... on the toy elliptic curve
                        y^2 = x^3 + 7 (mod 1051), G = (3, 385)
   -f FILE              numbers from a file (separated by spaces, commas or newlines)
   -                    numbers from standard input
 
 Options:
-  --count N            how many terms of --oeis or --ec to draw (default 1000)
+  --count N            how many terms of --oeisid or --ec to draw (default 1000)
   --color              colour the path from blue (first segment) to red (last)
   --fill               fill the triangle made by each pair of neighbouring segments
   --svg FILE           write an SVG picture instead of opening a window
 
 Batch (many OEIS sequences at once):
-  --oeids LIST         render OEIS sequences: a comma-separated list of ids
+  --oeisids LIST       render OEIS sequences: a comma-separated list of ids
                        and inclusive ranges, e.g. A000045,A000108,A2487-A2490.
                        START- means from START to the last sequence; - means
                        all of them. Needs --svg DIR (an existing directory);
                        writes DIR/A000045.svg etc., skipping files already
                        there. Works with --count, --color and --fill.
-  --jobs N             download threads for --oeids (default 4)
+  --jobs N             download threads for --oeisids (default 4)
   -h, --help           show this help
 ";
 
@@ -92,9 +92,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let svg_out = take_option(&mut args, "--svg")?;
     let file = take_option(&mut args, "-f")?;
-    let oeis_id = take_option(&mut args, "--oeis")?;
+    let oeis_id = take_option(&mut args, "--oeisid")?;
     let count = take_option(&mut args, "--count")?;
-    let oeids = take_option(&mut args, "--oeids")?;
+    let oeids = take_option(&mut args, "--oeisids")?;
     let jobs = take_option(&mut args, "--jobs")?;
     if let Some(bad) = args.iter().find(|a| a.starts_with("--")) {
         return Err(format!("unknown option {bad} (try --help)").into());
@@ -103,22 +103,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let count = match count {
         None => DEFAULT_COUNT,
         Some(_) if oeis_id.is_none() && !ec && oeids.is_none() => {
-            return Err("--count only works with --oeis, --oeids or --ec".into())
+            return Err("--count only works with --oeisid, --oeisids or --ec".into())
         }
         Some(c) => c.parse().map_err(|_| format!("--count needs a whole number, got {c:?}"))?,
     };
     if ec && oeis_id.is_some() {
-        return Err("use either --ec or --oeis, not both".into());
+        return Err("use either --ec or --oeisid, not both".into());
     }
     if jobs.is_some() && oeids.is_none() {
-        return Err("--jobs only works with --oeids".into());
+        return Err("--jobs only works with --oeisids".into());
     }
     if let Some(oeids) = oeids {
         if ec || oeis_id.is_some() || file.is_some() || !args.is_empty() {
-            return Err("--oeids can't be combined with other input".into());
+            return Err("--oeisids can't be combined with other input".into());
         }
         let ranges = batch::parse_ids(&oeids)?;
-        let dir = svg_out.ok_or("--oeids needs --svg DIR, a directory to write the pictures to")?;
+        let dir = svg_out.ok_or("--oeisids needs --svg DIR, a directory to write the pictures to")?;
         let dir = batch::check_dir(&dir)?;
         let jobs = match jobs {
             None => 4,

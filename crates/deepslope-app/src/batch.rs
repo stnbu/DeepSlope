@@ -1,4 +1,4 @@
-//! `--oeids`: download many OEIS sequences and render each to an SVG file.
+//! `--oeisids`: download many OEIS sequences and render each to an SVG file.
 //!
 //! Fetching and rendering run on separate thread pools joined by a channel:
 //! `jobs` fetch threads take ids in the order listed and download them, and
@@ -108,7 +108,7 @@ then one request every {:.2}s at most",
 /// Print a progress line every this many rendered files.
 const PROGRESS_EVERY: usize = 100;
 
-/// One item of an `--oeids` list: a single id has `start == end`, and
+/// One item of an `--oeisids` list: a single id has `start == end`, and
 /// `end: None` means "until the sequences run out".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Range {
@@ -116,14 +116,14 @@ pub struct Range {
     pub end: Option<u32>,
 }
 
-/// Parse an `--oeids` list: comma-separated items, each a single id
+/// Parse an `--oeisids` list: comma-separated items, each a single id
 /// (`A000045`, `A45` or `45`), a range `<start>-<end>` (inclusive),
 /// `<start>-` for "from start to the last sequence", or `-` for all.
 /// For example `A000045,A000108,A002487-A002490`.
 pub fn parse_ids(text: &str) -> Result<Vec<Range>, String> {
     let items: Vec<&str> = text.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
     if items.is_empty() {
-        return Err("--oeids needs ids, e.g. A000045,A000108,A002487-A002490, or - for all".into());
+        return Err("--oeisids needs ids, e.g. A000045,A000108,A002487-A002490, or - for all".into());
     }
     items.into_iter().map(parse_item).collect()
 }
@@ -135,7 +135,7 @@ fn parse_item(item: &str) -> Result<Range, String> {
     let number = |s: &str| -> Result<u32, String> {
         oeis::normalize_id(s)
             .map(|id| oeis::id_number(&id).max(1))
-            .map_err(|e| format!("--oeids: {e}"))
+            .map_err(|e| format!("--oeisids: {e}"))
     };
     let Some((a, b)) = item.split_once('-') else {
         let n = number(item)?;
@@ -144,7 +144,7 @@ fn parse_item(item: &str) -> Result<Range, String> {
     let start = number(a)?;
     let end = if b.trim().is_empty() { None } else { Some(number(b)?) };
     if end.is_some_and(|e| e < start) {
-        return Err(format!("--oeids: {item:?} ends before it starts"));
+        return Err(format!("--oeisids: {item:?} ends before it starts"));
     }
     Ok(Range { start, end })
 }
@@ -189,7 +189,7 @@ pub fn check_dir(path: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(path);
     match std::fs::metadata(&p) {
         Ok(m) if m.is_dir() => Ok(p),
-        Ok(_) => Err(format!("--svg {path:?} is not a directory (with --oeids it must be one)")),
+        Ok(_) => Err(format!("--svg {path:?} is not a directory (with --oeisids it must be one)")),
         Err(_) => Err(format!("--svg directory {path:?} does not exist")),
     }
 }
