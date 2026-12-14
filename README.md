@@ -271,6 +271,15 @@ The tests cover the rule (including the negative-number, 45° and zero cases), i
 parsing, fitting to the window, 1000 Fibonacci terms, OEIS parsing, and the
 elliptic curve (every point is on the curve, 2G is right, the group has 1093 points).
 
+One test checks that rounding errors don't add up. It draws sequences that should
+come back exactly to the start: a constant sequence draws a regular octagon, and
+`a, b, a, b, ...` closes after four pairs. It repeats each of them to about 80,000
+terms. The end point can't be exactly (0, 0), because atan, cos and sin round. The
+test therefore requires the miss to be under 1e-13 of the total path length; in
+practice it is about 1e-16. This test found that the heading used to grow without
+bound, losing precision as it went: after 8 million terms of a constant sequence
+the miss was 1e-10 of the path. The heading is now kept between 0 and 2π.
+
 ## Notes for a web version
 
 - The core library and `oeis.rs` can be used unchanged; only fetching differs.

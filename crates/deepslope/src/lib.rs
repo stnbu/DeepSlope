@@ -161,8 +161,12 @@ impl Figure {
                 prev = None;
                 continue;
             }
+            // Keep the heading in [0, 2π). Left to grow, it reaches millions of
+            // radians over a long list, where an f64 has fewer digits to spare
+            // after the decimal point, and the rounding error in each turn grows
+            // with it (see `closed_loops_return_to_the_start`).
             heading = match prev {
-                Some((run, _)) => heading + turn(run, n),
+                Some((run, _)) => (heading + turn(run, n)).rem_euclid(std::f64::consts::TAU),
                 None => 0.0,
             };
             let len = segment_length(n);
@@ -577,6 +581,53 @@ mod tests {
         for &q in &ext {
             let (x, y) = fit.apply(q);
             assert!((9.999..=190.001).contains(&x) && (9.999..=90.001).contains(&y), "{x},{y}");
+        }
+    }
+
+    /// Sequences whose drawing, mathematically, comes back exactly to the
+    /// origin, repeated to about 80,000 terms. Every term adds a little
+    /// rounding error (atan, cos and sin are not exact), so the end point is
+    /// never exactly (0, 0). The test checks the miss stays at the size of
+    /// rounding error: under 1e-13 of the total path length (currently about
+    /// 1e-16). When the heading was allowed to grow without bound, the miss
+    /// grew with the square of the number of terms and was about 1e-12 here.
+    #[test]
+    fn closed_loops_return_to_the_start() {
+        const TERMS: usize = 80_000;
+        let patterns: [(&str, &[f64]); 9] = [
+            // c, c, c, ...: every turn is 45°, a regular octagon every 8 terms.
+            ("1", &[1.0]),
+            ("7", &[7.0]),
+            // Negative lengths: the octagon drawn backwards.
+            ("-3", &[-3.0]),
+            // a, b, a, b, ...: turns atan(b/a) and atan(a/b) add up to 90°, so
+            // every pair is the previous pair turned a quarter, and four pairs
+            // close. The angles here are not simple fractions of a turn.
+            ("2, 1", &[2.0, 1.0]),
+            ("3, 4", &[3.0, 4.0]),
+            ("-2, 1", &[-2.0, 1.0]),
+            // Very sharp and very shallow turns.
+            ("1, 1000", &[1.0, 1000.0]),
+            ("1e15, 1", &[1e15, 1.0]),
+            // A zero starts a fresh +x heading from the same point, so an
+            // octagon followed by a zero closes too.
+            ("octagon, 0", &[5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 0.0]),
+        ];
+        for (name, pattern) in patterns {
+            // Each pattern closes after 8 non-zero terms (9 with the zero);
+            // stop on a whole loop.
+            let period = if pattern.contains(&0.0) { 9 } else { 8 };
+            let numbers: Vec<f64> =
+                pattern.iter().copied().cycle().take(TERMS / period * period).collect();
+            let fig = Figure::new(&numbers).unwrap();
+            let end = fig.segments.last().unwrap().to;
+            let miss = end.x.hypot(end.y);
+            let path: f64 = numbers.iter().map(|n| n.abs()).sum();
+            assert!(miss <= 1e-13 * path, "{name}: ends {miss:e} from the start, path {path:e}");
+            // After one loop it is already back (to rounding).
+            let one = Figure::new(&numbers[..period]).unwrap().segments.last().unwrap().to;
+            let loop_path: f64 = numbers[..period].iter().map(|n| n.abs()).sum();
+            assert!(one.x.hypot(one.y) <= 1e-15 * loop_path, "{name}: one loop ends at {one:?}");
         }
     }
 }
